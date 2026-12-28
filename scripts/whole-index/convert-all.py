@@ -1,0 +1,243 @@
+"""Convert every data resource of a list, several at a time. Per resource: download its export
+from GBIF's bucket, read the ids la-pipelines keeps for its records (its identifier files in
+HDFS, which are only read) and convert it to a file of documents. A resource of many records
+is converted in parts, some of its Parquet files each: one process converts some 650 records
+a second.
+
+Nothing is sent to Solr here; send-all.py does that. What is done is noted per part in the
+folder of the run (`state/`), so a second run goes on where the first stopped.
+
+    python convert-all.py resources.json [dr123 …]
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import common
+
+BUCKET = os.environ.get("BUCKET", "https://gbif-pipelines-experimental.s3.eu-north-1.amazonaws.com/")
+WORKERS = int(os.environ.get("WORKERS", "5"))  # conversions at a time
+PREPARERS = int(os.environ.get("PREPARERS", "3"))  # resources downloaded at a time
+SPLIT = int(os.environ.get("SPLIT", "300000"))  # records: a bigger resource goes in parts
+PART = int(os.environ.get("PART", "200000"))  # records of a part, about
+MIN_FREE_GB = float(os.environ.get("MIN_FREE_GB", "7"))  # memory free to start a conversion
+SETTLE = int(os.environ.get("SETTLE", "45"))  # seconds a conversion takes to reach its memory
+G = common.work()
+starting = threading.Lock()
+
+
+def free_gb() -> float:
+    with open("/proc/meminfo") as lines:
+        for line in lines:
+            if line.startswith("MemAvailable"):
+                return int(line.split()[1]) / 2**20
+    return 0.0
+
+
+def download(key: str, attempt: int) -> tuple[Path, int]:
+    out = G / "exports" / key / str(attempt) / "Occurrence"
+    out.mkdir(parents=True, exist_ok=True)
+    files, token = [], None
+    while True:
+        query = {"list-type": "2", "prefix": f"{key}/{attempt}/Occurrence/", "max-keys": "1000"}
+        if token:
+            query["continuation-token"] = token
+        text = urllib.request.urlopen(BUCKET + "?" + urllib.parse.urlencode(query), timeout=120).read().decode()
+        files += re.findall(r"<Key>([^<]+)</Key>.*?<Size>(\d+)</Size>", text)
+        more = re.search(r"<NextContinuationToken>([^<]+)<", text)
+        if not more:
+            break
+        token = more.group(1)
+    for name, size in files:
+        target = out / os.path.basename(name)
+        if target.exists() and target.stat().st_size == int(size):
+            continue
+        for tried in range(4):
+            try:
+                urllib.request.urlretrieve(BUCKET + urllib.parse.quote(name), str(target) + ".part")
+                os.replace(str(target) + ".part", target)
+                break
+            except OSError:
+                if tried == 3:
+                    raise
+                time.sleep(5 * (tried + 1))
+    return out.parent, sum(int(size) for _, size in files)
+
+
+def read_ids(dr: str):
+    """key -> id, from la-pipelines' own identifier files: every record the resource has had,
+    the removed ones too, so a record that comes back keeps its id."""
+    import fastavro
+
+    tmp = G / "tmp" / f"idavro-{dr}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    source = common.setting("IDS_SOURCE").format(dr=dr)
+    got = subprocess.run([os.environ.get("HDFS", "hdfs"), "dfs", "-get", "-f", source, str(tmp)], capture_output=True, text=True)
+    if got.returncode:
+        raise RuntimeError(f"{dr}: identifier files not read: {got.stderr[-300:]}")
+    counts = {"ids_removed": 0}
+
+    def pairs():  # one at a time: the ids of a big resource take gigabytes as a dict
+        for name in sorted(glob.glob(str(tmp / "*.avro"))):
+            with open(name, "rb") as handle:
+                for record in fastavro.reader(handle):
+                    counts["ids_removed"] += str(record.get("id") or "").startswith("REMOVED_")
+                    yield record["uniqueKey"], record["uuid"]
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    return pairs(), counts
+
+
+def groups(files: list[tuple[str, int]], records: int, split: int = SPLIT, part: int = PART) -> list[list[str]]:
+    """The files of an export (name, bytes) in the groups that are converted apart: one group
+    for a resource of fewer than `split` records, else one per `part` records, about. The
+    biggest file first, each to the lightest group, so the groups weigh much the same."""
+    count = min(len(files), math.ceil(records / part)) if records >= split else 1
+    weighed = [[0, []] for _ in range(max(count, 1))]
+    for name, size in sorted(files, key=lambda f: -f[1]):
+        lightest = min(weighed, key=lambda group: group[0])
+        lightest[0] += size
+        lightest[1].append(name)
+    return [names for _, names in weighed]
+
+
+def prepare(row: dict) -> list[tuple[str, str, str]]:
+    """Download, ids and parts of one resource. Returns its conversions: (name, folder, ids file)."""
+    from gbif2biocache import ids as ids_module
+
+    dr = row["dr"]
+    note = G / "prep" / f"{dr}.json"
+    if note.exists():
+        return [tuple(task) for task in json.loads(note.read_text())["tasks"]]
+    t0 = time.time()
+    folder, size = download(row["key"], row["attempt"])
+    files = [(str(f), f.stat().st_size) for f in (folder / "Occurrence").glob("*.parquet")]
+    parts = groups(files, row["records"])
+    t1 = time.time()
+    pairs, counts = read_ids(dr)
+    if len(parts) > 1:  # on disk, shared by the processes of its parts
+        ids_file = G / "ids" / f"{dr}.sqlite"
+        kept = ids_module.store(ids_file, pairs)
+    else:
+        ids_file = G / "ids" / f"{dr}.tsv"
+        kept = ids_module.write(ids_file, pairs)
+    tasks = [(dr, str(folder), str(ids_file))]
+    if len(parts) > 1:
+        tasks = []
+        for number, names in enumerate(parts, 1):
+            name = f"{dr}.p{number:03d}"
+            # the same <datasetKey>/<attempt>/Occurrence/ as the export: the key is read from the path
+            root = G / "parts" / name / row["key"] / str(row["attempt"])
+            shutil.rmtree(G / "parts" / name, ignore_errors=True)
+            (root / "Occurrence").mkdir(parents=True)
+            for f in names:
+                os.symlink(f, root / "Occurrence" / os.path.basename(f))
+            tasks.append((name, str(root), str(ids_file)))
+    note.write_text(json.dumps({
+        "dr": dr, "records_live": row["records"], "bytes": size, "files": len(files), "parts": len(parts), "ids": kept, **counts,
+        "download_s": round(t1 - t0, 1), "ids_s": round(time.time() - t1, 1), "tasks": tasks,
+    }))  # fmt: skip
+    return tasks
+
+
+def convert(name: str, folder: str, ids_file: str, options: list[str]) -> None:
+    dr = name.split(".")[0]
+    state_file = G / "state" / f"{name}.json"
+    if state_file.exists() and json.loads(state_file.read_text()).get("ok"):
+        return
+    state = {"name": name, "dr": dr}
+    try:
+        log = G / "logs" / f"convert-{name}.log"
+        unfinished = G / "docs" / f".tmp-{name}.jsonl.gz"
+        command = ["/usr/bin/time", "-f", "TIME %e s %M KB", "gbif2biocache", "convert", folder, "--data-resource", dr, "--ids", ids_file,
+                   *options, "--names-cache", str(G / "cache" / "names.sqlite"), "--out", str(unfinished),
+                   "--report", str(G / "logs" / f"report-{name}.json")]  # fmt: skip
+        with starting:  # one at a time, and the next only once this one has taken its memory
+            while free_gb() < MIN_FREE_GB:
+                if common.stopping():
+                    return
+                time.sleep(15)
+            if common.stopping():
+                return
+            state["started"] = time.strftime("%F %T")
+            t0 = time.time()
+            out = open(log, "w")
+            process = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT)
+            time.sleep(SETTLE)
+        code = process.wait()
+        out.close()
+        text = log.read_text()
+        state["convert_s"] = round(time.time() - t0, 1)
+        state["exit"] = code
+        found = re.search(r"TIME ([\d.]+) s (\d+) KB", text)
+        state["rss_gb"] = round(int(found.group(2)) / 2**20, 2) if found else None
+        found = re.search(r"(\d+) documents", text)
+        state["documents"] = int(found.group(1)) if found else None
+        found = re.search(r"(\d+) records were not in the ids given", text)
+        state["new_ids"] = int(found.group(1)) if found else 0
+        state["ok"] = code == 0 and state["documents"] is not None
+        if state["ok"]:
+            os.replace(unfinished, G / "docs" / f"{name}.jsonl.gz")
+        else:
+            state["tail"] = text[-600:]
+    except Exception as error:  # noqa: BLE001 - one resource must not stop the others
+        state.update(ok=False, error=f"{type(error).__name__}: {error}"[:600])
+    whole = state_file.with_suffix(".tmp")
+    whole.write_text(json.dumps(state))
+    os.replace(whole, state_file)  # never seen half written
+    print(time.strftime("%T"), json.dumps(state)[:400], flush=True)
+
+
+def main(argv: list[str]) -> int:
+    options = common.setting("OPTS").split() + os.environ.get("EXTRA", "").split()
+    common.setting("IDS_SOURCE")
+    for name in ("state", "ids", "parts", "prep", "docs", "logs", "tmp", "cache"):
+        (G / name).mkdir(parents=True, exist_ok=True)
+    rows = json.load(open(argv[0]))
+    if len(argv) > 1:
+        unknown = sorted(set(argv[1:]) - {row["dr"] for row in rows})
+        if unknown:
+            print("not in the list, so not converted:", *unknown, flush=True)
+        rows = [row for row in rows if row["dr"] in argv[1:]]
+    rows.sort(key=lambda row: -row["records"])
+    converters = ThreadPoolExecutor(WORKERS)
+
+    def one(row: dict) -> None:
+        if common.stopping():
+            return
+        try:
+            tasks = prepare(row)
+        except Exception as error:  # noqa: BLE001
+            failed = {"name": row["dr"], "dr": row["dr"], "ok": False, "error": f"prepare: {type(error).__name__}: {error}"[:600]}
+            (G / "state" / f"{row['dr']}.json").write_text(json.dumps(failed))
+            print(time.strftime("%T"), row["dr"], "not prepared:", str(error)[:300], flush=True)
+            return
+        for task in tasks:
+            converters.submit(convert, *task, options)
+
+    with ThreadPoolExecutor(PREPARERS) as preparers:
+        list(preparers.map(one, rows))
+    converters.shutdown(wait=True)
+    print(time.strftime("%T"), "convert-all finished", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        raise SystemExit(__doc__)
+    raise SystemExit(main(sys.argv[1:]))

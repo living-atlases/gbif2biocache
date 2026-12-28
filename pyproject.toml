@@ -1,0 +1,29 @@
+[project]
+name = "gbif2biocache"
+version = "0.1.0"
+description = "Convert GBIF interpreted Parquet exports into documents for a Living Atlas biocache Solr index, without running la-pipelines"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dependencies = ["duckdb>=1.1"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+geocode = ["pillow>=10"]  # the biome layer is a bitmap
+whole-index = ["fastavro>=1.9"]  # scripts/whole-index reads la-pipelines' identifier files
+
+[project.scripts]
+gbif2biocache = "gbif2biocache.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gbif2biocache"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "solr: needs a local Solr with the biocache configset (scripts/solr-up.sh); skipped when it is not running",
+]

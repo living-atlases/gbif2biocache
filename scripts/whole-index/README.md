@@ -1,0 +1,36 @@
+# A run of a whole index
+
+The scripts that built a trial collection with every data resource of a portal that has an export in GBIF's bucket, and compared it with the collection the portal reads. What that run gave is in [docs/DESIGN.md](../../docs/DESIGN.md#a-run-of-the-whole-index).
+
+They are the scripts of one run on one portal, not a finished tool: they need a machine with the portal's HDFS (for the ids la-pipelines keeps) and a SolrCloud to write a trial collection to. Linux only (they read `/proc/meminfo` and use `/usr/bin/time`).
+
+## What you need
+
+- The tool installed with the extra that reads Avro: `uv pip install -e ".[whole-index]"`.
+- A folder for the run with room for the exports and the documents (the Spanish node: 13 GB of exports, 31 GB in all for 38.6 million records). It holds the exact coordinates of sensitive records, so close it to other users.
+- A collection made for the trial, with the portal's configset, whose name starts with `g2b-test-`. The scripts refuse to write to any other.
+- The settings: copy `env.example.sh` to `env.sh`, change it and run `. env.sh`.
+
+## The steps
+
+```bash
+python list-resources.py --collectory https://collections.example.org/ws --biocache https://biocache-ws.example.org --out $G2B_WORK/conf/resources.json
+python watch-solr.py >> $G2B_WORK/logs/watch.log &
+python convert-all.py $G2B_WORK/conf/resources.json > $G2B_WORK/logs/convert-all.log &
+python send-all.py --until-done > $G2B_WORK/logs/send-all.log
+curl "http://solr-1.example.org:8983/solr/$COLLECTION/update?commit=true"
+python count-resources.py $G2B_WORK/conf/resources.json
+python compare-facets.py
+```
+
+- `list-resources.py` writes the list of data resources with an export: uid, dataset key, attempt, records, bytes. It only reads the collectory, biocache-service and the bucket.
+- `convert-all.py` downloads each export, reads its ids from HDFS and converts it, several at a time, a big resource in parts. It starts a conversion only when the machine has memory free for it (`MIN_FREE_GB`). Give it uids after the list to convert only those.
+- `send-all.py` sends each file of documents as it gets ready, with `--replace none --no-commit`, so the collection must be empty of those resources. With `CLUSTERS` set to the file `cluster` wrote, it sends the duplicates too. The commit at the end is yours to send, to any of the nodes.
+- `watch-solr.py` writes a file `STOP` in the folder of the run when a Solr node has little disk left or the portal's own collection answers slowly; the other two start nothing else once it is there. Remove the file to go on.
+- `count-resources.py` and `compare-facets.py` compare the trial with the portal's collection by counts: records per data resource, then the records of each value of some 50 fields. Give `compare-facets.py` field names to ask only those, the portal's layer fields among them.
+
+A second run of `convert-all.py` or `send-all.py` goes on where the first stopped: what is done is noted in `state/` and `sent/`. To convert a resource again, remove its files there and in `prep/`.
+
+## What was run and what was not
+
+The run of 2026-12-28 used these scripts with the names of its machines written in them. They were then changed to take their settings from the environment, and run again on the same machine: `list-resources.py` gave the same 437 resources, `convert-all.py` converted two (one of them in three parts) to the same number of documents, `count-resources.py` gave the counts of that night, `compare-facets.py` the same result in the two fields it was asked, and `watch-solr.py` ran for one round. `send-all.py` was not run again against a SolrCloud after the change: its loop and its refusal of a collection that is not a trial were, and the sending is covered by a unit test.

@@ -1,0 +1,1002 @@
+{
+"AD": {
+"enumName": "ANDORRA",
+"iso3": "AND"
+},
+"AE": {
+"enumName": "UNITED_ARAB_EMIRATES",
+"iso3": "ARE"
+},
+"AF": {
+"enumName": "AFGHANISTAN",
+"iso3": "AFG"
+},
+"AG": {
+"enumName": "ANTIGUA_BARBUDA",
+"iso3": "ATG"
+},
+"AI": {
+"enumName": "ANGUILLA",
+"iso3": "AIA"
+},
+"AL": {
+"enumName": "ALBANIA",
+"iso3": "ALB"
+},
+"AM": {
+"enumName": "ARMENIA",
+"iso3": "ARM"
+},
+"AO": {
+"enumName": "ANGOLA",
+"iso3": "AGO"
+},
+"AQ": {
+"enumName": "ANTARCTICA",
+"iso3": "ATA"
+},
+"AR": {
+"enumName": "ARGENTINA",
+"iso3": "ARG"
+},
+"AS": {
+"enumName": "AMERICAN_SAMOA",
+"iso3": "ASM"
+},
+"AT": {
+"enumName": "AUSTRIA",
+"iso3": "AUT"
+},
+"AU": {
+"enumName": "AUSTRALIA",
+"iso3": "AUS"
+},
+"AW": {
+"enumName": "ARUBA",
+"iso3": "ABW"
+},
+"AX": {
+"enumName": "ALAND_ISLANDS",
+"iso3": "ALA"
+},
+"AZ": {
+"enumName": "AZERBAIJAN",
+"iso3": "AZE"
+},
+"BA": {
+"enumName": "BOSNIA_HERZEGOVINA",
+"iso3": "BIH"
+},
+"BB": {
+"enumName": "BARBADOS",
+"iso3": "BRB"
+},
+"BD": {
+"enumName": "BANGLADESH",
+"iso3": "BGD"
+},
+"BE": {
+"enumName": "BELGIUM",
+"iso3": "BEL"
+},
+"BF": {
+"enumName": "BURKINA_FASO",
+"iso3": "BFA"
+},
+"BG": {
+"enumName": "BULGARIA",
+"iso3": "BGR"
+},
+"BH": {
+"enumName": "BAHRAIN",
+"iso3": "BHR"
+},
+"BI": {
+"enumName": "BURUNDI",
+"iso3": "BDI"
+},
+"BJ": {
+"enumName": "BENIN",
+"iso3": "BEN"
+},
+"BL": {
+"enumName": "SAINT_BARTHÉLEMY",
+"iso3": "BLM"
+},
+"BM": {
+"enumName": "BERMUDA",
+"iso3": "BMU"
+},
+"BN": {
+"enumName": "BRUNEI_DARUSSALAM",
+"iso3": "BRN"
+},
+"BO": {
+"enumName": "BOLIVIA",
+"iso3": "BOL"
+},
+"BQ": {
+"enumName": "BONAIRE_SINT_EUSTATIUS_SABA",
+"iso3": "BES"
+},
+"BR": {
+"enumName": "BRAZIL",
+"iso3": "BRA"
+},
+"BS": {
+"enumName": "BAHAMAS",
+"iso3": "BHS"
+},
+"BT": {
+"enumName": "BHUTAN",
+"iso3": "BTN"
+},
+"BV": {
+"enumName": "BOUVET_ISLAND",
+"iso3": "BVT"
+},
+"BW": {
+"enumName": "BOTSWANA",
+"iso3": "BWA"
+},
+"BY": {
+"enumName": "BELARUS",
+"iso3": "BLR"
+},
+"BZ": {
+"enumName": "BELIZE",
+"iso3": "BLZ"
+},
+"CA": {
+"enumName": "CANADA",
+"iso3": "CAN"
+},
+"CC": {
+"enumName": "COCOS_ISLANDS",
+"iso3": "CCK"
+},
+"CD": {
+"enumName": "CONGO_DEMOCRATIC_REPUBLIC",
+"iso3": "COD"
+},
+"CF": {
+"enumName": "CENTRAL_AFRICAN_REPUBLIC",
+"iso3": "CAF"
+},
+"CG": {
+"enumName": "CONGO",
+"iso3": "COG"
+},
+"CH": {
+"enumName": "SWITZERLAND",
+"iso3": "CHE"
+},
+"CI": {
+"enumName": "CÔTE_DIVOIRE",
+"iso3": "CIV"
+},
+"CK": {
+"enumName": "COOK_ISLANDS",
+"iso3": "COK"
+},
+"CL": {
+"enumName": "CHILE",
+"iso3": "CHL"
+},
+"CM": {
+"enumName": "CAMEROON",
+"iso3": "CMR"
+},
+"CN": {
+"enumName": "CHINA",
+"iso3": "CHN"
+},
+"CO": {
+"enumName": "COLOMBIA",
+"iso3": "COL"
+},
+"CR": {
+"enumName": "COSTA_RICA",
+"iso3": "CRI"
+},
+"CU": {
+"enumName": "CUBA",
+"iso3": "CUB"
+},
+"CV": {
+"enumName": "CAPE_VERDE",
+"iso3": "CPV"
+},
+"CW": {
+"enumName": "CURAÇAO",
+"iso3": "CUW"
+},
+"CX": {
+"enumName": "CHRISTMAS_ISLAND",
+"iso3": "CXR"
+},
+"CY": {
+"enumName": "CYPRUS",
+"iso3": "CYP"
+},
+"CZ": {
+"enumName": "CZECH_REPUBLIC",
+"iso3": "CZE"
+},
+"DE": {
+"enumName": "GERMANY",
+"iso3": "DEU"
+},
+"DJ": {
+"enumName": "DJIBOUTI",
+"iso3": "DJI"
+},
+"DK": {
+"enumName": "DENMARK",
+"iso3": "DNK"
+},
+"DM": {
+"enumName": "DOMINICA",
+"iso3": "DMA"
+},
+"DO": {
+"enumName": "DOMINICAN_REPUBLIC",
+"iso3": "DOM"
+},
+"DZ": {
+"enumName": "ALGERIA",
+"iso3": "DZA"
+},
+"EC": {
+"enumName": "ECUADOR",
+"iso3": "ECU"
+},
+"EE": {
+"enumName": "ESTONIA",
+"iso3": "EST"
+},
+"EG": {
+"enumName": "EGYPT",
+"iso3": "EGY"
+},
+"EH": {
+"enumName": "WESTERN_SAHARA",
+"iso3": "ESH"
+},
+"ER": {
+"enumName": "ERITREA",
+"iso3": "ERI"
+},
+"ES": {
+"enumName": "SPAIN",
+"iso3": "ESP"
+},
+"ET": {
+"enumName": "ETHIOPIA",
+"iso3": "ETH"
+},
+"FI": {
+"enumName": "FINLAND",
+"iso3": "FIN"
+},
+"FJ": {
+"enumName": "FIJI",
+"iso3": "FJI"
+},
+"FK": {
+"enumName": "FALKLAND_ISLANDS",
+"iso3": "FLK"
+},
+"FM": {
+"enumName": "MICRONESIA",
+"iso3": "FSM"
+},
+"FO": {
+"enumName": "FAROE_ISLANDS",
+"iso3": "FRO"
+},
+"FR": {
+"enumName": "FRANCE",
+"iso3": "FRA"
+},
+"GA": {
+"enumName": "GABON",
+"iso3": "GAB"
+},
+"GB": {
+"enumName": "UNITED_KINGDOM",
+"iso3": "GBR"
+},
+"GD": {
+"enumName": "GRENADA",
+"iso3": "GRD"
+},
+"GE": {
+"enumName": "GEORGIA",
+"iso3": "GEO"
+},
+"GF": {
+"enumName": "FRENCH_GUIANA",
+"iso3": "GUF"
+},
+"GG": {
+"enumName": "GUERNSEY",
+"iso3": "GGY"
+},
+"GH": {
+"enumName": "GHANA",
+"iso3": "GHA"
+},
+"GI": {
+"enumName": "GIBRALTAR",
+"iso3": "GIB"
+},
+"GL": {
+"enumName": "GREENLAND",
+"iso3": "GRL"
+},
+"GM": {
+"enumName": "GAMBIA",
+"iso3": "GMB"
+},
+"GN": {
+"enumName": "GUINEA",
+"iso3": "GIN"
+},
+"GP": {
+"enumName": "GUADELOUPE",
+"iso3": "GLP"
+},
+"GQ": {
+"enumName": "EQUATORIAL_GUINEA",
+"iso3": "GNQ"
+},
+"GR": {
+"enumName": "GREECE",
+"iso3": "GRC"
+},
+"GS": {
+"enumName": "SOUTH_GEORGIA_SANDWICH_ISLANDS",
+"iso3": "SGS"
+},
+"GT": {
+"enumName": "GUATEMALA",
+"iso3": "GTM"
+},
+"GU": {
+"enumName": "GUAM",
+"iso3": "GUM"
+},
+"GW": {
+"enumName": "GUINEA_BISSAU",
+"iso3": "GNB"
+},
+"GY": {
+"enumName": "GUYANA",
+"iso3": "GUY"
+},
+"HK": {
+"enumName": "HONG_KONG",
+"iso3": "HKG"
+},
+"HM": {
+"enumName": "HEARD_MCDONALD_ISLANDS",
+"iso3": "HMD"
+},
+"HN": {
+"enumName": "HONDURAS",
+"iso3": "HND"
+},
+"HR": {
+"enumName": "CROATIA",
+"iso3": "HRV"
+},
+"HT": {
+"enumName": "HAITI",
+"iso3": "HTI"
+},
+"HU": {
+"enumName": "HUNGARY",
+"iso3": "HUN"
+},
+"ID": {
+"enumName": "INDONESIA",
+"iso3": "IDN"
+},
+"IE": {
+"enumName": "IRELAND",
+"iso3": "IRL"
+},
+"IL": {
+"enumName": "ISRAEL",
+"iso3": "ISR"
+},
+"IM": {
+"enumName": "ISLE_OF_MAN",
+"iso3": "IMN"
+},
+"IN": {
+"enumName": "INDIA",
+"iso3": "IND"
+},
+"IO": {
+"enumName": "BRITISH_INDIAN_OCEAN_TERRITORY",
+"iso3": "IOT"
+},
+"IQ": {
+"enumName": "IRAQ",
+"iso3": "IRQ"
+},
+"IR": {
+"enumName": "IRAN",
+"iso3": "IRN"
+},
+"IS": {
+"enumName": "ICELAND",
+"iso3": "ISL"
+},
+"IT": {
+"enumName": "ITALY",
+"iso3": "ITA"
+},
+"JE": {
+"enumName": "JERSEY",
+"iso3": "JEY"
+},
+"JM": {
+"enumName": "JAMAICA",
+"iso3": "JAM"
+},
+"JO": {
+"enumName": "JORDAN",
+"iso3": "JOR"
+},
+"JP": {
+"enumName": "JAPAN",
+"iso3": "JPN"
+},
+"KE": {
+"enumName": "KENYA",
+"iso3": "KEN"
+},
+"KG": {
+"enumName": "KYRGYZSTAN",
+"iso3": "KGZ"
+},
+"KH": {
+"enumName": "CAMBODIA",
+"iso3": "KHM"
+},
+"KI": {
+"enumName": "KIRIBATI",
+"iso3": "KIR"
+},
+"KM": {
+"enumName": "COMOROS",
+"iso3": "COM"
+},
+"KN": {
+"enumName": "SAINT_KITTS_NEVIS",
+"iso3": "KNA"
+},
+"KP": {
+"enumName": "KOREA_NORTH",
+"iso3": "PRK"
+},
+"KR": {
+"enumName": "KOREA_SOUTH",
+"iso3": "KOR"
+},
+"KW": {
+"enumName": "KUWAIT",
+"iso3": "KWT"
+},
+"KY": {
+"enumName": "CAYMAN_ISLANDS",
+"iso3": "CYM"
+},
+"KZ": {
+"enumName": "KAZAKHSTAN",
+"iso3": "KAZ"
+},
+"LA": {
+"enumName": "LAO",
+"iso3": "LAO"
+},
+"LB": {
+"enumName": "LEBANON",
+"iso3": "LBN"
+},
+"LC": {
+"enumName": "SAINT_LUCIA",
+"iso3": "LCA"
+},
+"LI": {
+"enumName": "LIECHTENSTEIN",
+"iso3": "LIE"
+},
+"LK": {
+"enumName": "SRI_LANKA",
+"iso3": "LKA"
+},
+"LR": {
+"enumName": "LIBERIA",
+"iso3": "LBR"
+},
+"LS": {
+"enumName": "LESOTHO",
+"iso3": "LSO"
+},
+"LT": {
+"enumName": "LITHUANIA",
+"iso3": "LTU"
+},
+"LU": {
+"enumName": "LUXEMBOURG",
+"iso3": "LUX"
+},
+"LV": {
+"enumName": "LATVIA",
+"iso3": "LVA"
+},
+"LY": {
+"enumName": "LIBYA",
+"iso3": "LBY"
+},
+"MA": {
+"enumName": "MOROCCO",
+"iso3": "MAR"
+},
+"MC": {
+"enumName": "MONACO",
+"iso3": "MCO"
+},
+"MD": {
+"enumName": "MOLDOVA",
+"iso3": "MDA"
+},
+"ME": {
+"enumName": "MONTENEGRO",
+"iso3": "MNE"
+},
+"MF": {
+"enumName": "SAINT_MARTIN_FRENCH",
+"iso3": "MAF"
+},
+"MG": {
+"enumName": "MADAGASCAR",
+"iso3": "MDG"
+},
+"MH": {
+"enumName": "MARSHALL_ISLANDS",
+"iso3": "MHL"
+},
+"MK": {
+"enumName": "MACEDONIA",
+"iso3": "MKD"
+},
+"ML": {
+"enumName": "MALI",
+"iso3": "MLI"
+},
+"MM": {
+"enumName": "MYANMAR",
+"iso3": "MMR"
+},
+"MN": {
+"enumName": "MONGOLIA",
+"iso3": "MNG"
+},
+"MO": {
+"enumName": "MACAO",
+"iso3": "MAC"
+},
+"MP": {
+"enumName": "NORTHERN_MARIANA_ISLANDS",
+"iso3": "MNP"
+},
+"MQ": {
+"enumName": "MARTINIQUE",
+"iso3": "MTQ"
+},
+"MR": {
+"enumName": "MAURITANIA",
+"iso3": "MRT"
+},
+"MS": {
+"enumName": "MONTSERRAT",
+"iso3": "MSR"
+},
+"MT": {
+"enumName": "MALTA",
+"iso3": "MLT"
+},
+"MU": {
+"enumName": "MAURITIUS",
+"iso3": "MUS"
+},
+"MV": {
+"enumName": "MALDIVES",
+"iso3": "MDV"
+},
+"MW": {
+"enumName": "MALAWI",
+"iso3": "MWI"
+},
+"MX": {
+"enumName": "MEXICO",
+"iso3": "MEX"
+},
+"MY": {
+"enumName": "MALAYSIA",
+"iso3": "MYS"
+},
+"MZ": {
+"enumName": "MOZAMBIQUE",
+"iso3": "MOZ"
+},
+"NA": {
+"enumName": "NAMIBIA",
+"iso3": "NAM"
+},
+"NC": {
+"enumName": "NEW_CALEDONIA",
+"iso3": "NCL"
+},
+"NE": {
+"enumName": "NIGER",
+"iso3": "NER"
+},
+"NF": {
+"enumName": "NORFOLK_ISLAND",
+"iso3": "NFK"
+},
+"NG": {
+"enumName": "NIGERIA",
+"iso3": "NGA"
+},
+"NI": {
+"enumName": "NICARAGUA",
+"iso3": "NIC"
+},
+"NL": {
+"enumName": "NETHERLANDS",
+"iso3": "NLD"
+},
+"NO": {
+"enumName": "NORWAY",
+"iso3": "NOR"
+},
+"NP": {
+"enumName": "NEPAL",
+"iso3": "NPL"
+},
+"NR": {
+"enumName": "NAURU",
+"iso3": "NRU"
+},
+"NU": {
+"enumName": "NIUE",
+"iso3": "NIU"
+},
+"NZ": {
+"enumName": "NEW_ZEALAND",
+"iso3": "NZL"
+},
+"OM": {
+"enumName": "OMAN",
+"iso3": "OMN"
+},
+"PA": {
+"enumName": "PANAMA",
+"iso3": "PAN"
+},
+"PE": {
+"enumName": "PERU",
+"iso3": "PER"
+},
+"PF": {
+"enumName": "FRENCH_POLYNESIA",
+"iso3": "PYF"
+},
+"PG": {
+"enumName": "PAPUA_NEW_GUINEA",
+"iso3": "PNG"
+},
+"PH": {
+"enumName": "PHILIPPINES",
+"iso3": "PHL"
+},
+"PK": {
+"enumName": "PAKISTAN",
+"iso3": "PAK"
+},
+"PL": {
+"enumName": "POLAND",
+"iso3": "POL"
+},
+"PM": {
+"enumName": "SAINT_PIERRE_MIQUELON",
+"iso3": "SPM"
+},
+"PN": {
+"enumName": "PITCAIRN",
+"iso3": "PCN"
+},
+"PR": {
+"enumName": "PUERTO_RICO",
+"iso3": "PRI"
+},
+"PS": {
+"enumName": "PALESTINIAN_TERRITORY",
+"iso3": "PSE"
+},
+"PT": {
+"enumName": "PORTUGAL",
+"iso3": "PRT"
+},
+"PW": {
+"enumName": "PALAU",
+"iso3": "PLW"
+},
+"PY": {
+"enumName": "PARAGUAY",
+"iso3": "PRY"
+},
+"QA": {
+"enumName": "QATAR",
+"iso3": "QAT"
+},
+"RE": {
+"enumName": "RÉUNION",
+"iso3": "REU"
+},
+"RO": {
+"enumName": "ROMANIA",
+"iso3": "ROU"
+},
+"RS": {
+"enumName": "SERBIA",
+"iso3": "SRB"
+},
+"RU": {
+"enumName": "RUSSIAN_FEDERATION",
+"iso3": "RUS"
+},
+"RW": {
+"enumName": "RWANDA",
+"iso3": "RWA"
+},
+"SA": {
+"enumName": "SAUDI_ARABIA",
+"iso3": "SAU"
+},
+"SB": {
+"enumName": "SOLOMON_ISLANDS",
+"iso3": "SLB"
+},
+"SC": {
+"enumName": "SEYCHELLES",
+"iso3": "SYC"
+},
+"SD": {
+"enumName": "SUDAN",
+"iso3": "SDN"
+},
+"SE": {
+"enumName": "SWEDEN",
+"iso3": "SWE"
+},
+"SG": {
+"enumName": "SINGAPORE",
+"iso3": "SGP"
+},
+"SH": {
+"enumName": "SAINT_HELENA_ASCENSION_TRISTAN_DA_CUNHA",
+"iso3": "SHN"
+},
+"SI": {
+"enumName": "SLOVENIA",
+"iso3": "SVN"
+},
+"SJ": {
+"enumName": "SVALBARD_JAN_MAYEN",
+"iso3": "SJM"
+},
+"SK": {
+"enumName": "SLOVAKIA",
+"iso3": "SVK"
+},
+"SL": {
+"enumName": "SIERRA_LEONE",
+"iso3": "SLE"
+},
+"SM": {
+"enumName": "SAN_MARINO",
+"iso3": "SMR"
+},
+"SN": {
+"enumName": "SENEGAL",
+"iso3": "SEN"
+},
+"SO": {
+"enumName": "SOMALIA",
+"iso3": "SOM"
+},
+"SR": {
+"enumName": "SURINAME",
+"iso3": "SUR"
+},
+"SS": {
+"enumName": "SOUTH_SUDAN",
+"iso3": "SSD"
+},
+"ST": {
+"enumName": "SAO_TOME_PRINCIPE",
+"iso3": "STP"
+},
+"SV": {
+"enumName": "EL_SALVADOR",
+"iso3": "SLV"
+},
+"SX": {
+"enumName": "SINT_MAARTEN",
+"iso3": "SXM"
+},
+"SY": {
+"enumName": "SYRIA",
+"iso3": "SYR"
+},
+"SZ": {
+"enumName": "SWAZILAND",
+"iso3": "SWZ"
+},
+"TC": {
+"enumName": "TURKS_CAICOS_ISLANDS",
+"iso3": "TCA"
+},
+"TD": {
+"enumName": "CHAD",
+"iso3": "TCD"
+},
+"TF": {
+"enumName": "FRENCH_SOUTHERN_TERRITORIES",
+"iso3": "ATF"
+},
+"TG": {
+"enumName": "TOGO",
+"iso3": "TGO"
+},
+"TH": {
+"enumName": "THAILAND",
+"iso3": "THA"
+},
+"TJ": {
+"enumName": "TAJIKISTAN",
+"iso3": "TJK"
+},
+"TK": {
+"enumName": "TOKELAU",
+"iso3": "TKL"
+},
+"TL": {
+"enumName": "TIMOR_LESTE",
+"iso3": "TLS"
+},
+"TM": {
+"enumName": "TURKMENISTAN",
+"iso3": "TKM"
+},
+"TN": {
+"enumName": "TUNISIA",
+"iso3": "TUN"
+},
+"TO": {
+"enumName": "TONGA",
+"iso3": "TON"
+},
+"TR": {
+"enumName": "TURKEY",
+"iso3": "TUR"
+},
+"TT": {
+"enumName": "TRINIDAD_TOBAGO",
+"iso3": "TTO"
+},
+"TV": {
+"enumName": "TUVALU",
+"iso3": "TUV"
+},
+"TW": {
+"enumName": "TAIWAN",
+"iso3": "TWN"
+},
+"TZ": {
+"enumName": "TANZANIA",
+"iso3": "TZA"
+},
+"UA": {
+"enumName": "UKRAINE",
+"iso3": "UKR"
+},
+"UG": {
+"enumName": "UGANDA",
+"iso3": "UGA"
+},
+"UM": {
+"enumName": "UNITED_STATES_OUTLYING_ISLANDS",
+"iso3": "UMI"
+},
+"US": {
+"enumName": "UNITED_STATES",
+"iso3": "USA"
+},
+"UY": {
+"enumName": "URUGUAY",
+"iso3": "URY"
+},
+"UZ": {
+"enumName": "UZBEKISTAN",
+"iso3": "UZB"
+},
+"VA": {
+"enumName": "VATICAN",
+"iso3": "VAT"
+},
+"VC": {
+"enumName": "SAINT_VINCENT_GRENADINES",
+"iso3": "VCT"
+},
+"VE": {
+"enumName": "VENEZUELA",
+"iso3": "VEN"
+},
+"VG": {
+"enumName": "VIRGIN_ISLANDS_BRITISH",
+"iso3": "VGB"
+},
+"VI": {
+"enumName": "VIRGIN_ISLANDS",
+"iso3": "VIR"
+},
+"VN": {
+"enumName": "VIETNAM",
+"iso3": "VNM"
+},
+"VU": {
+"enumName": "VANUATU",
+"iso3": "VUT"
+},
+"WF": {
+"enumName": "WALLIS_FUTUNA",
+"iso3": "WLF"
+},
+"WS": {
+"enumName": "SAMOA",
+"iso3": "WSM"
+},
+"XK": {
+"enumName": "KOSOVO",
+"iso3": "XKX"
+},
+"YE": {
+"enumName": "YEMEN",
+"iso3": "YEM"
+},
+"YT": {
+"enumName": "MAYOTTE",
+"iso3": "MYT"
+},
+"ZA": {
+"enumName": "SOUTH_AFRICA",
+"iso3": "ZAF"
+},
+"ZM": {
+"enumName": "ZAMBIA",
+"iso3": "ZMB"
+},
+"ZW": {
+"enumName": "ZIMBABWE",
+"iso3": "ZWE"
+}
+}
