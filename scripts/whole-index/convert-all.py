@@ -1,7 +1,8 @@
 """Convert every data resource of a list, several at a time. Per resource: download its export
-from GBIF's bucket, read the ids la-pipelines keeps for its records (its identifier files in
-HDFS, which are only read; only with IDS_SOURCE set: without it every record gets the id derived
-from its gbifID) and convert it to a file of documents. A resource of many records
+from GBIF's bucket, read the ids its records already have (from la-pipelines' identifier files
+in HDFS with IDS_SOURCE set, else from the collection the portal reads, LIVE; both only read: a
+record found there keeps its id, any other gets the id derived from its gbifID) and convert it to
+a file of documents. A resource of many records
 is converted in parts, some of its Parquet files each: one process converts some 650 records
 a second.
 
@@ -92,18 +93,65 @@ def download(key: str, attempt: int) -> tuple[Path, int]:
 
 def ids_source() -> str:
     """Where la-pipelines' identifier files of a resource are, {dr} its uid; empty when the
-    records are to get the id derived from their gbifID instead."""
+    ids are read from the collection the portal reads instead, or not at all."""
     return os.environ.get("IDS_SOURCE", "").strip()
 
 
-def with_ids(noted: dict) -> bool:
-    """Whether what a prep note says was done kept la-pipelines' ids: its tasks name an ids file."""
-    return any(len(task) > 2 and task[2] for task in noted.get("tasks", []))
+def ids_from() -> str:
+    """Where the records' ids are kept from: "hdfs" (IDS_SOURCE), "solr" (LIVE, the collection
+    the portal reads) or "" (none: every record gets the id derived from its gbifID)."""
+    if ids_source():
+        return "hdfs"
+    return "solr" if os.environ.get("LIVE", "").strip() else ""
+
+
+def noted_ids_from(noted: dict) -> str:
+    """Where what a prep note says was done kept its ids from. A note of before this was noted
+    kept la-pipelines' ids when its tasks name an ids file."""
+    if "idsFrom" in noted:
+        return noted["idsFrom"]
+    return "hdfs" if any(len(task) > 2 and task[2] for task in noted.get("tasks", [])) else ""
+
+
+def option(name: str) -> str | None:
+    """The value of an option of OPTS, e.g. --collectory."""
+    words = os.environ.get("OPTS", "").split()
+    return words[words.index(name) + 1] if name in words[:-1] else None
 
 
 def read_ids(dr: str):
-    """key -> id, from la-pipelines' own identifier files: every record the resource has had,
-    the removed ones too, so a record that comes back keeps its id."""
+    """key -> id of the records the resource already has, one pair at a time: from
+    la-pipelines' identifier files or from the collection the portal reads (ids_from)."""
+    if ids_from() == "solr":
+        return read_live_ids(dr)
+    return read_hdfs_ids(dr)
+
+
+def read_live_ids(dr: str):
+    """From the collection the portal reads, by a cursor, by the unique key the collectory
+    names for the resource, as the conversion builds it. A record removed from the portal is
+    not there, so if it comes back it gets the id derived from its gbifID. A short read fails
+    the resource: its records would get new ids."""
+    from gbif2biocache import collectory, ids as ids_module, solr
+
+    url = option("--collectory")
+    if not url:
+        raise RuntimeError(f"{dr}: OPTS has no --collectory, to know the unique key of its records")
+    source = collectory.Collectory(url).data_resource(dr)
+    terms = source.get("uniqueKeyTerms") or ["occurrenceID"]
+    reading = ids_module.Reading()
+    counts = {"ids_removed": 0}
+
+    def pairs():
+        yield from ids_module.read_solr(solr.Solr(os.environ["LIVE"].strip()).select, dr, terms, bool(source.get("uniqueKeyStrip")), reading)
+        counts.update(ids_live=reading.seen, ids_without_key=reading.without_key)
+
+    return pairs(), counts
+
+
+def read_hdfs_ids(dr: str):
+    """From la-pipelines' own identifier files: every record the resource has had, the removed
+    ones too, so a record that comes back keeps its id."""
     import fastavro
 
     tmp = G / "tmp" / f"idavro-{dr}"
@@ -176,9 +224,10 @@ def forget_outdated(row: dict) -> bool:
         return False
     except ValueError:  # a note half written: done again
         attempt, success, noted = None, None, {}
-    if attempt == int(row["attempt"]) and with_ids(noted) != bool(ids_source()):
-        kept = "kept la-pipelines' ids" if with_ids(noted) else "gave the ids derived from the gbifID"
-        print(time.strftime("%T"), row["dr"], f"was done in a run that {kept}, this one does not: done again", flush=True)
+    if attempt == int(row["attempt"]) and noted_ids_from(noted) != ids_from():
+        said = {"hdfs": "la-pipelines' identifier files", "solr": "the collection the portal reads"}.get
+        print(time.strftime("%T"), row["dr"], f"was done with the ids of {said(noted_ids_from(noted), 'nowhere')}, this run takes them "
+              f"from {said(ids_from(), 'nowhere')}: done again", flush=True)  # fmt: skip
         forget(row["dr"])
         return True
     if attempt == int(row["attempt"]):
@@ -211,7 +260,7 @@ def prepare(row: dict) -> list[tuple[str, str, str]]:
     parts = groups(files, row["records"])
     t1 = time.time()
     ids_file, kept, counts = "", 0, {"ids_removed": 0}
-    if ids_source():
+    if ids_from():
         pairs, counts = read_ids(dr)
         if len(parts) > 1:  # on disk, shared by the processes of its parts
             ids_file = G / "ids" / f"{dr}.sqlite"
@@ -236,7 +285,7 @@ def prepare(row: dict) -> list[tuple[str, str, str]]:
     if len(parts) > 1 and stray.exists():
         stray.unlink()
     note.write_text(json.dumps({
-        "dr": dr, "attempt": int(row["attempt"]), "successAt": row.get("successAt"), "records_live": row["records"], "bytes": size, "files": len(files), "parts": len(parts), "ids": kept, **counts,
+        "dr": dr, "attempt": int(row["attempt"]), "successAt": row.get("successAt"), "idsFrom": ids_from(), "records_live": row["records"], "bytes": size, "files": len(files), "parts": len(parts), "ids": kept, **counts,
         "download_s": round(t1 - t0, 1), "ids_s": round(time.time() - t1, 1), "tasks": tasks,
     }))  # fmt: skip
     return tasks

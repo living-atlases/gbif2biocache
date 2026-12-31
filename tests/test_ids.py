@@ -104,3 +104,49 @@ def test_ids_kept_in_a_file_and_read_a_key_at_a_time(tmp_path):
     for key, _ in pairs + [("dr1|missing", "")]:
         assert kept.get(key) == as_dict.get(key)
     assert ids.store(stored, [("dr1|a", "u9")]) == 1 and ids.load(stored).get("dr1|b c") is None  # written anew
+
+
+class Collection:
+    """A Solr collection's select, by a cursor: `rows` documents a page, sorted by id."""
+
+    def __init__(self, docs, short: int = 0):
+        self.docs, self.short, self.calls = sorted(docs, key=lambda d: d["id"]), short, []
+
+    def __call__(self, query, **params):
+        self.calls.append(params)
+        start = 0 if params["cursorMark"] == "*" else int(params["cursorMark"])
+        page = self.docs[start : start + params["rows"]]
+        following = start + len(page)
+        return {
+            "response": {"numFound": len(self.docs) + self.short, "docs": page},
+            "nextCursorMark": str(following) if page else params["cursorMark"],
+        }
+
+
+def test_the_ids_of_the_collection_the_portal_reads_by_a_cursor():
+    docs = [{"id": f"u{n:02d}", "occurrenceID": [f"o{n}"]} for n in range(7)]
+    docs.append({"id": "u90", "occurrenceID": "interpreted", "raw_occurrenceID": "published"})
+    docs.append({"id": "u91"})  # nothing to name it by
+    select = Collection(docs)
+    reading = ids.Reading()
+    pairs = dict(ids.read_solr(select, "dr1", ["occurrenceID"], reading=reading, rows=3))
+    assert pairs["dr1|o0"] == "u00" and pairs["dr1|o6"] == "u06" and len(pairs) == 8
+    assert pairs["dr1|published"] == "u90"  # the published value, as the conversion's key
+    assert reading.seen == 9 and reading.without_key == 1
+    assert {call["fq"] for call in select.calls} == {'dataResourceUid:"dr1"'}
+    assert all(call["sort"] == "id asc" for call in select.calls) and len(select.calls) == 4
+
+
+def test_a_short_read_of_the_collection_fails():
+    with pytest.raises(ids.IncompleteRead):
+        list(ids.read_solr(Collection([{"id": "u1", "occurrenceID": "o1"}], short=1), "dr1", ["occurrenceID"]))
+
+
+def test_a_record_found_in_the_collection_keeps_its_id(schema):
+    """The ids read from the portal's collection, as the conversion takes them: a record found
+    keeps its id, any other gets the one derived from its gbifID."""
+    occ = dict(OCCURRENCES[0])
+    collection = Collection([{"id": "kept-id", "raw_occurrenceID": "GCRL:19915", "occurrenceID": "interpreted"}])
+    builder = DocBuilder(schema, ATTRIBUTION, Options(ids=dict(ids.read_solr(collection, "dr603", ["occurrenceID"]))))
+    assert builder.build(occ, {"gbifID": 1001, "occurrenceID": "GCRL:19915"})["id"] == "kept-id"
+    assert builder.build(occ, {"gbifID": 1001, "occurrenceID": "new"})["id"] == record_uuid(occ["gbifID"])

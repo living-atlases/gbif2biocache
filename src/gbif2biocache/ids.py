@@ -105,6 +105,47 @@ def read(search: Callable[..., dict], data_resource: str, terms: list[str], stri
     return reading
 
 
+def read_solr(select: Callable[..., dict], data_resource: str, terms: list[str], strip: bool = False,
+              reading: Reading | None = None, rows: int = 5000):  # fmt: skip
+    """The id of every record of a data resource in a Solr collection, by its unique key, as
+    (key, id) pairs, one at a time: a big resource has millions. `select(query, **params)`
+    is `Solr.select` of the collection the portal reads, which is only read, in pages of
+    `rows` by a cursor (no paging limit, unlike a search of biocache-service).
+
+    `reading` counts what was seen; once every page is read, IncompleteRead when the
+    collection gave fewer records than it said it has, so the caller never takes a short
+    read for the whole."""
+    reading = reading if reading is not None else Reading()
+    fields = ",".join(["id", *terms, *(f"raw_{term}" for term in terms)])
+    fq = f'dataResourceUid:"{data_resource}"'
+    cursor = "*"
+    while True:
+        answer = select("*:*", fq=fq, fl=fields, sort="id asc", rows=rows, cursorMark=cursor)
+        reading.requests += 1
+        reading.total = answer["response"]["numFound"]
+        for doc in answer["response"]["docs"]:
+            reading.seen += 1
+
+            def value(name: str):
+                found = doc.get(name)
+                return found[0] if isinstance(found, list) and found else found
+
+            # the published value is under the term's name, or under raw_ when la-pipelines
+            # also has an interpreted one
+            values = [value(f"raw_{term}") if value(f"raw_{term}") not in (None, "") else value(term) for term in terms]
+            key = key_of(data_resource, values, strip)
+            if key is None or not doc.get("id"):
+                reading.without_key += 1
+                continue
+            yield key, str(doc["id"])
+        following = answer.get("nextCursorMark")
+        if not following or following == cursor:
+            break
+        cursor = following
+    if reading.seen != reading.total:
+        raise IncompleteRead(f"{data_resource}: the collection has {reading.total} records and gave {reading.seen}")
+
+
 def write(path: str | Path, pairs) -> int:
     count = 0
     with Path(path).open("w", encoding="utf-8") as out:

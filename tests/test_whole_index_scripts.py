@@ -601,7 +601,7 @@ def test_a_note_of_before_says_its_attempt_by_its_folder(script, tmp_path):
     assert convert_all.forget_outdated({"dr": "dr1", "attempt": 3}) and not (tmp_path / "prep" / "dr1.json").exists()
 
 
-def test_without_ids_source_the_ids_are_derived_from_the_gbifid(script, monkeypatch, tmp_path):
+def test_without_ids_source_nor_live_the_ids_are_derived_from_the_gbifid(script, monkeypatch, tmp_path):
     convert_all = script("convert-all")
     monkeypatch.delenv("IDS_SOURCE")
     export = tmp_path / "exports" / "k" / "2"
@@ -613,7 +613,7 @@ def test_without_ids_source_the_ids_are_derived_from_the_gbifid(script, monkeypa
         return export, 3
 
     def no_hdfs(dr):
-        raise AssertionError("hdfs read without IDS_SOURCE")
+        raise AssertionError("ids read without IDS_SOURCE nor LIVE")
 
     monkeypatch.setattr(convert_all, "download", download)
     monkeypatch.setattr(convert_all, "read_ids", no_hdfs)
@@ -622,7 +622,7 @@ def test_without_ids_source_the_ids_are_derived_from_the_gbifid(script, monkeypa
     tasks = convert_all.prepare({"dr": "dr1", "key": "k", "attempt": 2, "records": 10})
     assert tasks == [("dr1", str(export), "")]
     noted = json.loads((tmp_path / "prep" / "dr1.json").read_text())
-    assert noted["ids"] == 0 and not convert_all.with_ids(noted) and not list((tmp_path / "ids").iterdir())
+    assert noted["ids"] == 0 and noted["idsFrom"] == "" and not list((tmp_path / "ids").iterdir())
 
     started = fake_conversion(convert_all, monkeypatch, 0, "TIME 3.0 s 2048 KB\n7 documents\n")
     (tmp_path / "docs" / ".tmp-dr1.jsonl.gz").write_text("")
@@ -639,6 +639,77 @@ def test_without_ids_source_the_ids_are_derived_from_the_gbifid(script, monkeypa
     assert not convert_all.forget_outdated({"dr": "dr2", "attempt": 2})
     monkeypatch.delenv("IDS_SOURCE")
     assert convert_all.forget_outdated({"dr": "dr2", "attempt": 2}) and not (tmp_path / "ids" / "dr2.sqlite").exists()
+
+
+def test_without_ids_source_the_ids_are_those_of_the_collection_the_portal_reads(script, monkeypatch, tmp_path):
+    convert_all = script("convert-all")
+    monkeypatch.delenv("IDS_SOURCE")
+    monkeypatch.setenv("LIVE", "http://solr-1:8983/solr/biocache")
+    monkeypatch.setenv("OPTS", "--collectory https://c/ws --match-by verbatim")
+    export = tmp_path / "exports" / "k" / "2"
+
+    def download(key, attempt):
+        (export / "Occurrence").mkdir(parents=True, exist_ok=True)
+        (export / "Occurrence" / "a.parquet").write_bytes(b"abc")
+        (export / convert_all.fetch.NOTE).write_text("{}")
+        return export, 3
+
+    # the collectory names the unique key; the collection gives the ids by it
+    from gbif2biocache import collectory, solr
+
+    asked = {}
+
+    class Collectory:
+        def __init__(self, url):
+            asked["collectory"] = url
+
+        def data_resource(self, uid):
+            return {"uniqueKeyTerms": ["catalogNumber"], "uniqueKeyStrip": True}
+
+    class Solr:
+        def __init__(self, url):
+            asked["solr"] = url
+
+        def select(self, query, **params):
+            asked["fl"] = params["fl"]
+            docs = [] if params["cursorMark"] != "*" else [{"id": "kept", "catalogNumber": "MA 1"}, {"id": "nokey"}]
+            return {"response": {"numFound": 2, "docs": docs}, "nextCursorMark": "end"}
+
+    monkeypatch.setattr(collectory, "Collectory", Collectory)
+    monkeypatch.setattr(solr, "Solr", Solr)
+    monkeypatch.setattr(convert_all, "download", download)
+    monkeypatch.setattr(convert_all, "read_hdfs_ids", lambda dr: pytest.fail("hdfs read without IDS_SOURCE"))
+    for name in ("prep", "state", "docs", "logs", "ids"):
+        (tmp_path / name).mkdir(exist_ok=True)
+    tasks = convert_all.prepare({"dr": "dr1", "key": "k", "attempt": 2, "records": 10})
+    assert tasks == [("dr1", str(export), str(tmp_path / "ids" / "dr1.tsv"))]
+    assert (tmp_path / "ids" / "dr1.tsv").read_text() == "dr1|MA1\tkept\n"
+    assert asked == {"collectory": "https://c/ws", "solr": "http://solr-1:8983/solr/biocache", "fl": "id,catalogNumber,raw_catalogNumber"}
+    noted = json.loads((tmp_path / "prep" / "dr1.json").read_text())
+    assert noted["idsFrom"] == "solr" and noted["ids"] == 1 and noted["ids_live"] == 2 and noted["ids_without_key"] == 1
+    # a second run of the same settings goes on: nothing done again
+    assert not convert_all.forget_outdated({"dr": "dr1", "attempt": 2})
+    assert convert_all.prepare({"dr": "dr1", "key": "k", "attempt": 2, "records": 10}) == [tuple(t) for t in noted["tasks"]]
+    # with la-pipelines' identifier files instead: done again
+    monkeypatch.setenv("IDS_SOURCE", "hdfs://n/{dr}")
+    assert convert_all.forget_outdated({"dr": "dr1", "attempt": 2})
+
+
+def test_a_short_read_of_the_portal_collection_fails_the_resource(script, monkeypatch, tmp_path):
+    convert_all = script("convert-all")
+    monkeypatch.delenv("IDS_SOURCE")
+    monkeypatch.setenv("LIVE", "http://solr-1:8983/solr/biocache")
+    monkeypatch.delenv("OPTS", raising=False)
+    with pytest.raises(RuntimeError, match="no --collectory"):
+        convert_all.read_ids("dr1")
+    monkeypatch.setenv("OPTS", "--collectory https://c/ws")
+    from gbif2biocache import collectory, ids, solr
+
+    monkeypatch.setattr(collectory.Collectory, "data_resource", lambda self, uid: {})
+    monkeypatch.setattr(solr.Solr, "select", lambda self, query, **p: {"response": {"numFound": 5, "docs": []}})
+    pairs, _ = convert_all.read_ids("dr1")
+    with pytest.raises(ids.IncompleteRead):
+        list(pairs)
 
 
 def fake_conversion(convert_all, monkeypatch, code: int, output: str = ""):
