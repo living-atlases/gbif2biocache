@@ -6,6 +6,8 @@ import json
 import py_compile
 import sys
 import types
+import urllib.error
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -138,3 +140,185 @@ def test_a_download_notes_its_attempt_and_success(script, monkeypatch, tmp_path)
     assert (folder, size) == (tmp_path / "exports" / "k" / "2", 3)
     note = json.loads((folder / "_fetched.json").read_text())
     assert note == {"datasetKey": "k", "attempt": "2", "successAt": "2026-12-04T09:41:12.000Z"}
+
+
+KEY_1, KEY_2, KEY_5 = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", "55555555-5555-5555-5555-555555555555"
+
+
+def bucket_xml(*contents: tuple[str, str, int]) -> str:
+    """A listing as S3 writes it: in each Contents, Key, LastModified, ETag and Size."""
+    return "<ListBucketResult>" + "".join(
+        f'<Contents><Key>{key}</Key><LastModified>{modified}</LastModified><ETag>"e"</ETag><Size>{size}</Size>'
+        "<StorageClass>STANDARD</StorageClass></Contents>"
+        for key, modified, size in contents
+    ) + "</ListBucketResult>"  # fmt: skip
+
+
+def test_the_listing_gives_the_lastmodified_of_each_file(script, monkeypatch):
+    resources = script("list-resources")
+    text = bucket_xml(
+        ("k/2/Occurrence/a.parquet", "2026-12-04T09:40:00.000Z", 10), ("k/2/Occurrence/_SUCCESS", "2026-12-04T09:41:12.000Z", 0),
+        ("k/3/country_splits/Occurrence/ES/_SUCCESS", "2026-12-20T01:00:00.000Z", 0),
+        ("k/3/Occurrence/a.parquet", "2026-12-20T00:00:00.000Z", 7), ("k/3/Occurrence/_SUCCESS", "2026-12-20T00:30:00.000Z", 0),
+    )  # fmt: skip
+    monkeypatch.setattr(resources, "get", lambda url, timeout=120, data=None: text.encode())
+    files = resources.listing("https://bucket/", "k")
+    assert files[1] == ("k/2/Occurrence/_SUCCESS", 0, "2026-12-04T09:41:12.000Z")
+    assert resources.latest_export(files) == (3, 7)
+    assert resources.success_at(files, 3) == "2026-12-20T00:30:00.000Z"  # not the one of the slice by country
+    assert resources.success_at(files, 2) == "2026-12-04T09:41:12.000Z"
+    assert resources.success_at(files, 4) is None
+    # a listing without LastModified still gives every file, with no time
+    monkeypatch.setattr(resources, "get", lambda url, timeout=120, data=None: b"<Contents><Key>k/2/Occurrence/_SUCCESS</Key><Size>0</Size></Contents>")
+    assert resources.listing("https://bucket/", "k") == [("k/2/Occurrence/_SUCCESS", 0, None)]
+
+
+def loaded(attempts=(), successes=(), loaded_at=None, documents=10):
+    return {"documents": documents, "attempts": list(attempts), "successes": list(successes), "loadedAt": loaded_at}
+
+
+def test_the_status_of_a_resource(script):
+    status_of = script("list-resources").status_of
+    row = {"key": KEY_1, "attempt": 42, "successAt": "2026-12-30T03:12:00.000Z"}
+    # no key, no finished export
+    assert status_of({"key": None, "attempt": None}, loaded([41]), "attempt") == ("noKey", [])
+    assert status_of({"key": KEY_1, "attempt": None}, loaded([41]), "attempt") == ("missing", [])
+    # nothing to compare with, or nothing of it in the collection
+    assert status_of(row, None, None) == ("available", [])
+    assert status_of(row, loaded([41]), None) == ("available", [])
+    assert status_of(row, None, "attempt") == ("available", [])
+    assert status_of(row, loaded([42], documents=0), "attempt") == ("available", [])
+    # by attempt
+    assert status_of(row, loaded([41], ["2026-12-30T03:12:00.000Z"]), "attempt") == ("outdated", ["attempt"])
+    assert status_of(row, loaded([42], ["2026-12-05T22:06:00.000Z"]), "attempt") == ("outdated", ["reprocessed"])
+    assert status_of(row, loaded([42], ["2026-12-30T03:12:00.000Z"]), "attempt") == ("loaded", [])
+    assert status_of(row, loaded([42], ["2026-12-30T03:12:00Z"]), "attempt") == ("loaded", [])  # the same second, written otherwise
+    assert status_of(row, loaded([42]), "attempt") == ("loaded", [])  # no time to compare
+    assert status_of(row, loaded([41, 42], ["2026-12-30T03:12:00.000Z"]), "attempt") == ("outdated", ["attempt"])  # the lowest counts
+    # by date: la-pipelines' collections, and resources loaded before the documents said their attempt
+    assert status_of(row, loaded(loaded_at="2026-12-28T05:41:13Z"), "date") == ("outdated", ["newer"])
+    assert status_of(row, loaded(loaded_at="2026-12-31T05:41:13Z"), "date") == ("loaded", [])
+    assert status_of(row, loaded(loaded_at="2026-12-28T05:41:13Z"), "attempt") == ("outdated", ["newer"])
+    assert status_of(row, loaded(), "date") == ("loaded", [])
+
+
+def test_the_status_document_counts_resources_and_records(script):
+    resources = script("list-resources")
+    counts = {"dr1": 100, "dr2": 50, "dr3": 7, "dr4": 3, "dr5": 20}
+    exports = {"dr1": {"attempt": 2, "successAt": "2026-12-04T09:41:12.000Z", "bytes": 15},
+               "dr5": {"attempt": 9, "successAt": "2026-12-20T00:30:00.000Z", "bytes": 4}}  # fmt: skip
+    in_solr = {"dr1": loaded([2], ["2026-12-04T09:41:12.000Z"], "2026-12-28T05:41:13Z"), "dr5": loaded([8], ["2026-12-01T00:00:00.000Z"], "2026-12-28T05:41:13Z")}
+    status = resources.status_document(
+        counts, {"dr1": "One", "dr5": "Five"}, {"dr1": KEY_1, "dr2": KEY_2, "dr5": KEY_5}, exports, in_solr, "attempt",
+        "http://solr-1:8983/solr/g2b-test-x", "2026-12-31T12:00:00Z",
+    )  # fmt: skip
+    assert status["syncedAt"] == "2026-12-31T12:00:00Z" and status["collection"] == "http://solr-1:8983/solr/g2b-test-x"
+    assert status["comparedBy"] == "attempt"
+    assert status["counts"] == {"all": 5, "loaded": 1, "outdated": 1, "available": 0, "missing": 1, "noKey": 2}
+    assert status["records"] == {"all": 180, "loaded": 100, "outdated": 20, "available": 0, "missing": 50, "noKey": 10}
+    assert [row["dr"] for row in status["resources"]] == ["dr1", "dr2", "dr5", "dr3", "dr4"]
+    assert status["resources"][2] == {
+        "dr": "dr5", "name": "Five", "key": KEY_5, "records": 20, "attempt": 9, "successAt": "2026-12-20T00:30:00.000Z", "bytes": 4,
+        "loadedAttempt": 8, "loadedSuccessAt": "2026-12-01T00:00:00.000Z", "loadedAt": "2026-12-28T05:41:13Z",
+        "status": "outdated", "reasons": ["attempt"]}  # fmt: skip
+    assert status["resources"][1] == {
+        "dr": "dr2", "name": None, "key": KEY_2, "records": 50, "attempt": None, "successAt": None, "bytes": None,
+        "loadedAttempt": None, "loadedSuccessAt": None, "loadedAt": None, "status": "missing", "reasons": []}  # fmt: skip
+    # without a collection nothing is loaded and every resource with an export is available
+    alone = resources.status_document(counts, {}, {"dr1": KEY_1, "dr5": KEY_5}, exports, {}, None, None, "2026-12-31T12:00:00Z")
+    assert alone["comparedBy"] is None and alone["collection"] is None
+    assert alone["counts"] == {"all": 5, "loaded": 0, "outdated": 0, "available": 2, "missing": 0, "noKey": 3}
+    assert all(row["loadedAt"] is None and row["loadedAttempt"] is None for row in alone["resources"])
+
+
+def portal(collection_answer=None, refuse_attempts=False):
+    """A fake of everything list-resources.py reads: the URLs it asked, and get()."""
+    asked = []
+    detail = {"https://c/ws/dataResource/dr1": {"gbifRegistryKey": KEY_1}, "https://c/ws/dataResource/dr2": {"guid": KEY_2.upper()},
+              "https://c/ws/dataResource/dr3": {"guid": "urn:lsid:not-a-key"}}  # fmt: skip
+    listings = {
+        KEY_1: bucket_xml(("x/2/Occurrence/a.parquet", "2026-12-04T09:40:00.000Z", 10), ("x/2/Occurrence/b.parquet", "2026-12-04T09:40:00.000Z", 5),
+                          ("x/2/Occurrence/_SUCCESS", "2026-12-04T09:41:12.000Z", 0)),
+        KEY_2: bucket_xml(("x/1/Occurrence/a.parquet", "2026-12-04T09:40:00.000Z", 10)),
+    }  # fmt: skip
+
+    def get(url, timeout=120, data=None):
+        asked.append((url, data))
+        if url.startswith("https://b/occurrences/search"):
+            values = [{"fq": f'dataResourceUid:"{uid}"', "count": n} for uid, n in (("dr1", 100), ("dr2", 50), ("dr3", 7), ("dr4", 3))]
+            return json.dumps({"facetResults": [{"fieldResult": values}]}).encode()
+        if url == "https://c/ws/dataResource":
+            return json.dumps([{"uid": f"dr{n}", "name": f"Resource {n}", "uri": f"https://c/ws/dataResource/dr{n}"} for n in (1, 2, 3, 9)]).encode()
+        if url in detail:
+            return json.dumps(detail[url]).encode()
+        if url.startswith("https://bucket/?"):
+            return listings[urllib.parse.parse_qs(url.split("?", 1)[1])["prefix"][0].rstrip("/")].encode()
+        if url.endswith("/select"):
+            if refuse_attempts and "dynamicProperties_gbifAttempt" in data["json.facet"]:
+                raise urllib.error.HTTPError(url, 400, "undefined field", {}, None)
+            return json.dumps(collection_answer).encode()
+        raise AssertionError(url)
+
+    return asked, get
+
+
+OUT = """[
+ {
+  "dr": "dr1",
+  "key": "11111111-1111-1111-1111-111111111111",
+  "attempt": 2,
+  "records": 100,
+  "bytes": 15
+ }
+]"""
+
+
+def test_the_list_for_convert_all_does_not_change(script, monkeypatch, tmp_path):
+    resources = script("list-resources")
+    asked, get = portal()
+    monkeypatch.setattr(resources, "get", get)
+    base = ["--collectory", "https://c/ws", "--biocache", "https://b", "--bucket", "https://bucket/"]
+    assert resources.main([*base, "--out", str(tmp_path / "a.json")]) == 0
+    assert (tmp_path / "a.json").read_text() == OUT
+    assert not any(url.endswith("/select") for url, _ in asked)
+
+    asked, get = portal({"response": {"numFound": 0}, "facets": {"count": 0}})
+    monkeypatch.setattr(resources, "get", get)
+    args = [*base, "--out", str(tmp_path / "b.json"), "--status-out", str(tmp_path / "s.json"), "--collection", "http://solr-1:8983/solr/g2b-test-x/"]
+    assert resources.main(args) == 0
+    assert (tmp_path / "b.json").read_text() == OUT
+    status = json.loads((tmp_path / "s.json").read_text())
+    assert status["collection"] == "http://solr-1:8983/solr/g2b-test-x" and status["comparedBy"] == "date"  # an empty collection
+    assert [(row["dr"], row["name"], row["status"]) for row in status["resources"]] == [
+        ("dr1", "Resource 1", "available"), ("dr2", "Resource 2", "missing"), ("dr3", "Resource 3", "noKey"), ("dr4", None, "noKey")]  # fmt: skip
+    assert status["resources"][0]["successAt"] == "2026-12-04T09:41:12.000Z" and status["resources"][1]["key"] == KEY_2
+
+
+def test_one_facet_query_says_what_the_collection_has(script, monkeypatch, tmp_path):
+    resources = script("list-resources")
+    answer = {"facets": {"count": 150, "drs": {"buckets": [
+        {"val": "dr1", "count": 100, "loadedAt": "2026-12-28T05:41:13Z", "attempts": {"buckets": [{"val": "2", "count": 60}, {"val": "1", "count": 40}]},
+         "successes": {"buckets": [{"val": "2026-12-04T09:41:12.000Z", "count": 60}, {"val": "2026-11-01T00:00:00.000Z", "count": 40}]}},
+        {"val": "dr7", "count": 50, "loadedAt": 1767159673000, "attempts": {"buckets": []}, "successes": {"buckets": []}},
+    ]}}}  # fmt: skip
+    asked, get = portal(answer)
+    monkeypatch.setattr(resources, "get", get)
+    found, compared_by = resources.loaded_per_resource("http://solr-1:8983/solr/g2b-test-x")
+    assert compared_by == "attempt"
+    assert found["dr1"] == loaded([1, 2], ["2026-11-01T00:00:00.000Z", "2026-12-04T09:41:12.000Z"], "2026-12-28T05:41:13Z", 100)
+    assert found["dr7"]["loadedAt"] == "2025-12-31T05:41:13Z"  # milliseconds from an older Solr
+    [(url, data)] = asked
+    assert url == "http://solr-1:8983/solr/g2b-test-x/select" and data["rows"] == 0
+    query = json.loads(data["json.facet"])["drs"]
+    assert query["field"] == "dataResourceUid" and query["limit"] == -1
+    assert query["facet"] == {"loadedAt": "max(lastLoadDate)",
+                              "attempts": {"type": "terms", "field": "dynamicProperties_gbifAttempt", "limit": -1},
+                              "successes": {"type": "terms", "field": "dynamicProperties_gbifSuccessAt", "limit": -1}}  # fmt: skip
+
+    # a collection of la-pipelines: no attempts, compared by date; one whose Solr refuses the field, the same
+    plain = {"facets": {"count": 100, "drs": {"buckets": [{"val": "dr1", "count": 100, "loadedAt": "2026-12-01T00:00:00Z"}]}}}
+    for refuse in (False, True):
+        asked, get = portal(plain, refuse_attempts=refuse)
+        monkeypatch.setattr(resources, "get", get)
+        found, compared_by = resources.loaded_per_resource("http://solr-1:8983/solr/biocache")
+        assert compared_by == "date" and found["dr1"]["loadedAt"] == "2026-12-01T00:00:00Z" and len(asked) == 1 + refuse
