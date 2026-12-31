@@ -215,7 +215,8 @@ def forget(dr: str) -> None:
 def forget_outdated(row: dict) -> bool:
     """When what was done of a resource is of another export than the list's, forget it: of
     another attempt, or of the same attempt that GBIF wrote again since (the list's `successAt`
-    is later than the note's; without either, the attempt alone counts). True when it did."""
+    is later than the note's; without either, the attempt alone counts). The download of another
+    attempt goes too, and so does that of an attempt written again. True when it did."""
     note = G / "prep" / f"{row['dr']}.json"
     try:
         noted = json.loads(note.read_text())
@@ -241,7 +242,21 @@ def forget_outdated(row: dict) -> bool:
         return True
     print(time.strftime("%T"), row["dr"], f"was done from attempt {attempt}, the list has {row['attempt']}: done again", flush=True)
     forget(row["dr"])
+    drop_other_exports(row)
     return True
+
+
+def drop_other_exports(row: dict) -> None:
+    """Remove the downloads of the other attempts of a resource's dataset, exports/<key>/<attempt>:
+    never read again once the list has another. The list's own attempt is kept."""
+    key = str(row.get("key") or "")
+    folder = G / "exports" / key
+    if not key or "/" in key or key.startswith(".") or not folder.is_dir():
+        return
+    for other in folder.iterdir():
+        if other.is_dir() and other.name.isdigit() and other.name != str(int(row["attempt"])):
+            shutil.rmtree(other, ignore_errors=True)
+            print(time.strftime("%T"), row["dr"], f"the download of attempt {other.name} removed", flush=True)
 
 
 def prepare(row: dict) -> list[tuple[str, str, str]]:

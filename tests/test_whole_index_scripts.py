@@ -584,6 +584,29 @@ def test_a_newer_attempt_drops_what_was_done_of_the_resource(script, monkeypatch
     assert "ids/dr10.sqlite" in left and (tmp_path / "parts" / "dr10.p001").is_dir()
 
 
+def test_a_newer_attempt_removes_the_download_of_the_older(script, monkeypatch, tmp_path):
+    convert_all = script("convert-all")
+    done_before(tmp_path, "dr1", 2, parts=1)
+    for key, attempt in (("k", 1), ("k", 2), ("k", 3), ("other", 2)):
+        (tmp_path / "exports" / key / str(attempt) / "Occurrence").mkdir(parents=True)
+        (tmp_path / "exports" / key / str(attempt) / "Occurrence" / "a.parquet").write_bytes(b"x")
+    row = {"dr": "dr1", "key": "k", "attempt": 3, "records": 10}
+    assert convert_all.forget_outdated(row)
+    exports = sorted(str(path.relative_to(tmp_path / "exports")) for path in (tmp_path / "exports").glob("*/*"))
+    assert exports == ["k/3", "other/2"]  # the list's attempt, and other datasets, kept
+    assert (tmp_path / "exports" / "k" / "3" / "Occurrence" / "a.parquet").exists()
+
+    # the same attempt kept, or the ids taken from elsewhere: no download removed
+    done_before(tmp_path, "dr1", 3, parts=1)
+    (tmp_path / "exports" / "k" / "2").mkdir()
+    assert not convert_all.forget_outdated(row)
+    monkeypatch.delenv("IDS_SOURCE")
+    assert convert_all.forget_outdated(row) and (tmp_path / "exports" / "k" / "2").is_dir()
+    # a row without its key touches no download
+    done_before(tmp_path, "dr1", 2, parts=1)
+    assert convert_all.forget_outdated({"dr": "dr1", "attempt": 3}) and (tmp_path / "exports" / "k" / "2").is_dir()
+
+
 def test_a_note_of_before_says_its_attempt_by_its_folder(script, tmp_path):
     convert_all = script("convert-all")
     common = convert_all.common
