@@ -537,6 +537,61 @@ def test_send_all_knows_convert_all_runs_by_its_pid_file(script, tmp_path):
     assert not common.converting()
 
 
+def test_a_pid_file_is_claimed_once_and_a_stale_one_taken_over(script, tmp_path):
+    common = script("common")
+    pid_file = common.sending_file()
+    assert common.claim(pid_file) is None and pid_file.read_text() == f"{os.getpid()}\n"
+    assert common.claim(pid_file) is None  # this process again
+    pid_file.write_text(f"{os.getppid()}\n")  # another process, alive
+    assert common.claim(pid_file) == os.getppid() and pid_file.read_text() == f"{os.getppid()}\n"
+    common.release(pid_file)  # not this one's: kept
+    assert pid_file.exists()
+    for stale in ("999999999\n", "", "not a pid\n"):  # a process gone, or a file half written
+        pid_file.write_text(stale)
+        assert common.claim(pid_file) is None and pid_file.read_text() == f"{os.getpid()}\n"
+    common.release(pid_file)
+    assert not pid_file.exists()
+    # convert-all.py beside it is the usual case: send-all.py still sees it run
+    common.converting_file().write_text(f"{os.getppid()}\n")
+    assert common.claim(pid_file) is None and common.converting()
+
+
+def test_a_second_convert_all_in_the_same_folder_does_not_start(script, monkeypatch, tmp_path, capsys):
+    convert_all = script("convert-all")
+    monkeypatch.setenv("OPTS", "--collectory https://c/ws")
+    (tmp_path / "resources.json").write_text(json.dumps([{"dr": "dr1", "key": "k", "attempt": 3, "records": 10}]))
+    done_before(tmp_path, "dr1", 2, parts=1)
+    pid_file = convert_all.common.converting_file()
+    pid_file.write_text(f"{os.getppid()}\n")
+    monkeypatch.setattr(convert_all, "prepare", lambda row: pytest.fail("prepared"))
+    assert convert_all.main([str(tmp_path / "resources.json")]) == 1
+    assert f"another convert-all.py (pid {os.getppid()}) runs in {tmp_path}" in capsys.readouterr().err
+    assert (tmp_path / "prep" / "dr1.json").exists() and pid_file.read_text() == f"{os.getppid()}\n"  # nothing touched
+
+    pid_file.write_text("999999999\n")  # of a run that died: taken over, and removed at the end
+    monkeypatch.setattr(convert_all, "prepare", lambda row: [])
+    assert convert_all.main([str(tmp_path / "resources.json")]) == 0
+    assert not (tmp_path / "prep" / "dr1.json").exists() and not pid_file.exists()
+
+
+def test_a_second_send_all_in_the_same_folder_does_not_start(sender, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SOLR_NODES", ",".join(NODES))
+    monkeypatch.setenv("COLLECTION", "g2b-test-a")
+    state(tmp_path, "dr1")
+    send_all, commands = sender()
+    pid_file = send_all.common.sending_file()
+    pid_file.write_text(f"{os.getppid()}\n")
+    assert send_all.main(["--until-done"]) == 1 and commands == []
+    assert f"another send-all.py (pid {os.getppid()}) runs in {tmp_path}" in capsys.readouterr().err
+    assert pid_file.read_text() == f"{os.getppid()}\n"
+
+    pid_file.write_text("999999999\n")
+    assert send_all.main(["--until-done"]) == 0 and len(commands) == 1 and not pid_file.exists()
+    # removed too when it stops at once, for a collection that does not exist
+    monkeypatch.setattr(send_all, "exists", lambda nodes, collection: False)
+    assert send_all.main(["--until-done"]) == 1 and not pid_file.exists()
+
+
 def done_before(work: Path, dr: str, attempt: int, parts: int, collection: str = "g2b-test-a") -> None:
     """What convert-all.py and send-all.py leave of a resource converted in parts and sent."""
     names = [f"{dr}.p{n:03d}" for n in range(1, parts + 1)]

@@ -12,7 +12,9 @@ on where the first stopped. When the list has a newer attempt of a resource than
 or the same attempt that GBIF wrote again since (a later `successAt`), what was done of it is
 dropped and it is downloaded and converted again.
 
-It exits with 1 when a resource could not be prepared or converted, after converting the others.
+It exits with 1 when a resource could not be prepared or converted, after converting the others,
+and at once when another convert-all.py runs in the same folder of the run (its `converting.pid`
+names a live process).
 
     python convert-all.py resources.json [dr123 …]
 """
@@ -391,7 +393,10 @@ def main(argv: list[str]) -> int:
             converters.submit(convert, *task, options, row["attempt"], row.get("successAt"))
 
     pid_file = common.converting_file()
-    pid_file.write_text(f"{os.getpid()}\n")
+    other = common.claim(pid_file)
+    if other is not None:
+        print(time.strftime("%T"), f"refusing: another convert-all.py (pid {other}) runs in {G}; let it finish or stop it first", file=sys.stderr, flush=True)
+        return 1
     try:
         for row in rows:  # before anything starts, so send-all.py sees no file of an older attempt
             forget_outdated(row)
@@ -399,7 +404,7 @@ def main(argv: list[str]) -> int:
             list(preparers.map(one, rows))
         converters.shutdown(wait=True)
     finally:
-        pid_file.unlink(missing_ok=True)
+        common.release(pid_file)
     print(time.strftime("%T"), "convert-all finished", flush=True)
     if failed:
         print(time.strftime("%T"), f"{len(failed)} resources failed:", *sorted(failed), flush=True)

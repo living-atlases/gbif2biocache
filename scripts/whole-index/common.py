@@ -58,16 +58,56 @@ def converting_file() -> Path:
     return work() / "converting.pid"
 
 
+def sending_file() -> Path:
+    """Where send-all.py notes its process id while it runs."""
+    return work() / "sending.pid"
+
+
+def holder(pid_file: Path) -> int | None:
+    """The live process a pid file names, or None: no file, no pid in it, or a process gone."""
+    try:
+        pid = int(pid_file.read_text().strip())
+        os.kill(pid, 0)
+    except (OSError, ValueError):
+        return None
+    return pid
+
+
 def converting() -> bool:
     """True while a convert-all.py of this run is alive: its pid file names a live process.
     Asked by pid file and not by the command line, since any shell that started it (an ssh
     session, a script) has `convert-all.py` in its own command line too."""
+    return holder(converting_file()) is not None
+
+
+def claim(pid_file: Path) -> int | None:
+    """Note this process in a pid file, so that a second run of the same script in the same
+    folder does not start: two would share its notes, states and marks. Returns the pid of the
+    live process that holds it already, and then notes nothing; a file of a process gone is
+    taken over."""
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(3):
+        try:
+            handle = os.open(pid_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            pid = holder(pid_file)
+            if pid is not None and pid != os.getpid():
+                return pid
+            pid_file.unlink(missing_ok=True)  # of a process gone, or of this one
+            continue
+        with os.fdopen(handle, "w") as out:
+            out.write(f"{os.getpid()}\n")
+        return None
+    raise SystemExit(f"{pid_file} could not be written")
+
+
+def release(pid_file: Path) -> None:
+    """Remove a pid file this process claimed; never one that names another."""
     try:
-        pid = int(converting_file().read_text().strip())
-        os.kill(pid, 0)
+        if int(pid_file.read_text().strip()) == os.getpid():
+            pid_file.unlink()
     except (OSError, ValueError):
-        return False
-    return True
+        pass
 
 
 def noted_attempt(note: dict) -> int | None:

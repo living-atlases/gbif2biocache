@@ -18,7 +18,8 @@ collection, or when it is of a newer attempt or of the same one written again.
 Given uids, it sends only the files of those data resources (their parts too) and leaves the rest
 of the folder of the run alone; without, every file converted. Without `--until-done` it goes on
 waiting for new files until it is told to stop. It exits with 1 when the collection does not
-exist, or when a file could not be sent.
+exist, or when a file could not be sent, and at once when another send-all.py runs in the same
+folder of the run (its `sending.pid` names a live process); a convert-all.py may run beside it.
 """
 
 from __future__ import annotations
@@ -197,8 +198,20 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--until-done", action="store_true", help="stop once nothing is left to send and convert-all.py no longer runs")
     parser.add_argument("drs", nargs="*", help="send only the files of these data resources")
     args = parser.parse_args(argv)
-    drs = set(args.drs)
     nodes, collection = common.solr_nodes(), common.trial_collection()
+    pid_file = common.sending_file()
+    other = common.claim(pid_file)
+    if other is not None:
+        print(time.strftime("%T"), f"refusing: another send-all.py (pid {other}) runs in {G}; let it finish or stop it first", file=sys.stderr, flush=True)
+        return 1
+    try:
+        return sending(args, nodes, collection)
+    finally:
+        common.release(pid_file)
+
+
+def sending(args: argparse.Namespace, nodes: list[str], collection: str) -> int:
+    drs = set(args.drs)
     if exists(nodes, collection) is False:
         print(time.strftime("%T"), no_collection(collection), file=sys.stderr, flush=True)
         return 1
