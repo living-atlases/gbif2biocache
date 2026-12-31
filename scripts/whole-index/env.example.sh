@@ -24,4 +24,5 @@ export COLLECTION=g2b-test-2026-12-28
 export LIVE=http://solr-1.example.org:8983/solr/biocache
 
 # Start nothing after this time (HH:MM, local), for a run that has to be over by the morning.
+# convert-all.py and send-all.py exit then with 3 when work is left. Leave it out for a load by day.
 export STOP_AT=07:45

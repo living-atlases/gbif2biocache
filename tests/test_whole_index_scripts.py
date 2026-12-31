@@ -1040,3 +1040,114 @@ def test_the_documents_per_resource_are_asked_in_one_query(script, monkeypatch, 
     send_all.forget_lost(NODES, "g2b-test-a", set())
     assert (tmp_path / "sent" / "g2b-test-a" / "dr1.json").exists()
     assert "could not be counted: its marks of sent are kept" in capsys.readouterr().out
+
+
+def last_line(text: str) -> str:
+    return text.strip().splitlines()[-1]
+
+
+def test_convert_all_stopped_with_resources_left_exits_with_3(script, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("OPTS", "--collectory https://c/ws")
+    rows = [{"dr": dr, "key": "k", "attempt": 2, "records": n} for dr, n in (("dr1", 30), ("dr2", 20), ("dr3", 10))]
+    (tmp_path / "resources.json").write_text(json.dumps(rows))
+    folder = str(tmp_path / "exports" / "k" / "2")
+    done_before(tmp_path, "dr1", 2, parts=1)  # converted before: not left
+
+    # stopped before anything starts
+    convert_all = script("convert-all")
+    (tmp_path / "STOP").write_text("")
+    monkeypatch.setattr(convert_all, "prepare", lambda row: pytest.fail("prepared"))
+    assert convert_all.main([str(tmp_path / "resources.json")]) == 3
+    assert last_line(capsys.readouterr().out).endswith("stopped by the file STOP; 2 resources left to convert: dr2 dr3")
+    assert not convert_all.common.converting_file().exists()
+
+    # stopped once prepared, before its conversion starts
+    (tmp_path / "STOP").unlink()
+    convert_all = script("convert-all")
+    monkeypatch.setattr(convert_all, "PREPARERS", 1)
+
+    def prepare(row):
+        (tmp_path / "STOP").write_text("")
+        return [(row["dr"], folder, "")]
+
+    monkeypatch.setattr(convert_all, "prepare", prepare)
+    started = fake_conversion(convert_all, monkeypatch, 0, "7 documents\n")
+    assert convert_all.main([str(tmp_path / "resources.json"), "dr2"]) == 3 and started == []
+    assert last_line(capsys.readouterr().out).endswith("1 resources left to convert: dr2")
+
+    # a failure wins
+    convert_all = script("convert-all")
+    monkeypatch.setattr(convert_all, "PREPARERS", 1)
+
+    def prepare_or_fail(row):
+        if row["dr"] == "dr2":  # the bigger, prepared first
+            raise RuntimeError("identifier files not read")
+        return prepare(row)
+
+    (tmp_path / "STOP").unlink()
+    monkeypatch.setattr(convert_all, "prepare", prepare_or_fail)
+    fake_conversion(convert_all, monkeypatch, 0, "7 documents\n")
+    assert convert_all.main([str(tmp_path / "resources.json"), "dr2", "dr3"]) == 1
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines[-1].endswith("1 resources failed: dr2") and lines[-2].endswith("1 resources left to convert: dr3")
+
+    # stopped with nothing left: done
+    convert_all = script("convert-all")
+    monkeypatch.setattr(convert_all, "prepare", lambda row: pytest.fail("prepared"))
+    assert convert_all.main([str(tmp_path / "resources.json"), "dr1"]) == 0
+    assert last_line(capsys.readouterr().out).endswith("convert-all finished")
+
+
+def test_what_stopped_the_run_is_said(script, monkeypatch, tmp_path):
+    common = script("common")
+    monkeypatch.setenv("STOP_AT", "07:45")
+    assert common.stopped_by() == "STOP_AT 07:45"
+    (tmp_path / "STOP").write_text("")
+    assert common.stopped_by() == "the file STOP"
+
+
+def test_send_all_stopped_with_files_left_exits_with_3(sender, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SOLR_NODES", ",".join(NODES))
+    monkeypatch.setenv("COLLECTION", "g2b-test-a")
+    sent = tmp_path / "sent" / "g2b-test-a"
+    for name in ("dr1", "dr2.p001", "dr2.p002", "dr3"):
+        state(tmp_path, name)
+    mark(sent, "dr1")
+    (tmp_path / "STOP").write_text("")
+    send_all, commands = sender()
+    assert send_all.main(["--until-done", "dr1", "dr2"]) == 3 and commands == []
+    assert last_line(capsys.readouterr().out).endswith("send-all stopped by the file STOP; 2 files left to send: dr2.p001 dr2.p002")
+    assert not send_all.common.sending_file().exists()
+
+    # without --until-done, stopping is how it ends: with nothing left, done
+    for name in ("dr2.p001", "dr2.p002"):
+        mark(sent, name)
+    send_all, _ = sender()
+    assert send_all.main(["dr1", "dr2"]) == 0
+    assert last_line(capsys.readouterr().out).endswith("send-all finished")
+
+    # nothing left, but convert-all.py still runs: what it converts is left
+    send_all.common.converting_file().write_text(f"{os.getppid()}\n")
+    send_all, _ = sender()
+    assert send_all.main(["--until-done", "dr1", "dr2"]) == 3
+    assert last_line(capsys.readouterr().out).endswith("0 files left to send; convert-all.py still runs")
+
+
+def test_send_all_failed_and_stopped_exits_with_1(sender, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SOLR_NODES", ",".join(NODES))
+    monkeypatch.setenv("COLLECTION", "g2b-test-a")
+    for name in ("dr1", "dr2"):
+        state(tmp_path, name)
+    send_all, _ = sender(fails=("dr1",))
+    monkeypatch.setattr(send_all, "TRIES", 1)
+    monkeypatch.setattr(send_all, "STREAMS", 1)
+    run = send_all.subprocess.run
+
+    def run_then_stop(command, **kwargs):  # stopped as dr1 fails: dr2, if not sent yet, is left
+        if "dr1" in Path(command[2]).name:
+            (tmp_path / "STOP").write_text("")
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(send_all.subprocess, "run", run_then_stop)
+    assert send_all.main(["--until-done"]) == 1
+    assert last_line(capsys.readouterr().out).endswith("1 files not sent: dr1")

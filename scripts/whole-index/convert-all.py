@@ -12,9 +12,13 @@ on where the first stopped. When the list has a newer attempt of a resource than
 or the same attempt that GBIF wrote again since (a later `successAt`), what was done of it is
 dropped and it is downloaded and converted again.
 
-It exits with 1 when a resource could not be prepared or converted, after converting the others,
-and at once when another convert-all.py runs in the same folder of the run (its `converting.pid`
-names a live process).
+It exits with
+- 0 when every resource of the list (or of the uids given) is converted;
+- 1 when a resource could not be prepared or converted, after converting the others, and at once
+  when another convert-all.py runs in the same folder of the run (its `converting.pid` names a
+  live process);
+- 3 when it was stopped (a file STOP in the folder of the run, or STOP_AT) with resources left to
+  convert: run it again to go on. Its last line says which. A failure wins: 1 when both.
 
     python convert-all.py resources.json [dr123 …]
 """
@@ -49,6 +53,7 @@ SETTLE = int(os.environ.get("SETTLE", "45"))  # seconds a conversion takes to re
 G = common.work()
 starting = threading.Lock()
 failed: set[str] = set()  # the resources of this run that failed: for the exit code
+stopped = threading.Event()  # something was not started because of STOP or STOP_AT
 
 
 def free_gb() -> float:
@@ -329,9 +334,11 @@ def convert(
         with starting:  # one at a time, and the next only once this one has taken its memory
             while free_gb() < MIN_FREE_GB:
                 if common.stopping():
+                    stopped.set()
                     return
                 time.sleep(15)
             if common.stopping():
+                stopped.set()
                 return
             state["started"] = time.strftime("%F %T")
             t0 = time.time()
@@ -364,6 +371,24 @@ def convert(
     print(time.strftime("%T"), json.dumps(state)[:400], flush=True)
 
 
+def converted_all(row: dict) -> bool:
+    """Whether every conversion of a resource is done, of the list's export: as convert() would
+    skip them all."""
+    try:
+        tasks = json.loads((G / "prep" / f"{row['dr']}.json").read_text())["tasks"]
+    except (OSError, ValueError, KeyError):
+        return False
+    for name, *_ in tasks:
+        try:
+            done = json.loads((G / "state" / f"{name}.json").read_text())
+        except (OSError, ValueError):
+            return False
+        attempt = int(row["attempt"])
+        if not (done.get("ok") and done.get("attempt", attempt) == attempt and common.same_success(done.get("successAt"), row.get("successAt"))):
+            return False
+    return True
+
+
 def main(argv: list[str]) -> int:
     options = common.setting("OPTS").split() + os.environ.get("EXTRA", "").split()
     for name in ("state", "ids", "parts", "prep", "docs", "logs", "tmp", "cache"):
@@ -379,6 +404,7 @@ def main(argv: list[str]) -> int:
 
     def one(row: dict) -> None:
         if common.stopping():
+            stopped.set()
             return
         try:
             tasks = prepare(row)
@@ -405,11 +431,14 @@ def main(argv: list[str]) -> int:
         converters.shutdown(wait=True)
     finally:
         common.release(pid_file)
-    print(time.strftime("%T"), "convert-all finished", flush=True)
+    left = sorted(row["dr"] for row in rows if row["dr"] not in failed and not converted_all(row)) if stopped.is_set() else []
+    print(time.strftime("%T"), "convert-all stopped" if left else "convert-all finished", flush=True)
+    if left:
+        print(time.strftime("%T"), f"stopped by {common.stopped_by()}; {len(left)} resources left to convert:", *left, flush=True)
     if failed:
         print(time.strftime("%T"), f"{len(failed)} resources failed:", *sorted(failed), flush=True)
         return 1
-    return 0
+    return 3 if left else 0
 
 
 if __name__ == "__main__":

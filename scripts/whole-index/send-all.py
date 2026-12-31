@@ -20,9 +20,14 @@ name gets them again; only committed documents are counted.
 
 Given uids, it sends only the files of those data resources (their parts too) and leaves the rest
 of the folder of the run alone; without, every file converted. Without `--until-done` it goes on
-waiting for new files until it is told to stop. It exits with 1 when the collection does not
-exist, or when a file could not be sent, and at once when another send-all.py runs in the same
-folder of the run (its `sending.pid` names a live process); a convert-all.py may run beside it.
+waiting for new files until it is told to stop. It exits with
+- 0 when every file it was to send is sent;
+- 1 when the collection does not exist, or when a file could not be sent, and at once when
+  another send-all.py runs in the same folder of the run (its `sending.pid` names a live
+  process); a convert-all.py may run beside it;
+- 3 when it was stopped (a file STOP in the folder of the run, or STOP_AT) with files left to
+  send, or while convert-all.py still runs: run it again to go on. Its last line says what is
+  left. A failure wins: 1 when both.
 """
 
 from __future__ import annotations
@@ -266,7 +271,7 @@ def sending(args: argparse.Namespace, nodes: list[str], collection: str) -> int:
     forget_lost(nodes, collection, drs)
     pending: dict[Future, str] = {}
     with ThreadPoolExecutor(STREAMS) as pool:
-        idle = 0
+        idle, done = 0, False
         while not halted():
             found = []
             for state_file in state.glob("*.json"):
@@ -285,16 +290,36 @@ def sending(args: argparse.Namespace, nodes: list[str], collection: str) -> int:
             # a file being sent may still fail and come back: not idle while any is
             idle = 0 if (found or pending or common.converting()) else idle + 1
             if idle > 3 and args.until_done:
+                done = True
                 break
             time.sleep(20)
     if missing.is_set():
         print(time.strftime("%T"), no_collection(collection), file=sys.stderr, flush=True)
         return 1
+    # stopped: what convert-all.py still writes is left too; asked first, so its last files are seen
+    running = not done and common.converting()
+    left = [] if done else unsent(state, sent, drs)
+    if left or running:
+        said = f"{len(left)} files left to send" + (": " + " ".join(left) if left else "") + ("; convert-all.py still runs" if running else "")
+        print(time.strftime("%T"), f"send-all stopped by {common.stopped_by()}; {said}", flush=True)
     if failed:
         print(time.strftime("%T"), f"send-all finished; {len(failed)} files not sent:", *sorted(failed), flush=True)
         return 1
+    if left or running:
+        return 3
     print(time.strftime("%T"), "send-all finished", flush=True)
     return 0
+
+
+def unsent(state: Path, sent: Path, drs: set[str]) -> list[str]:
+    """The files converted well, of the data resources asked, not sent to the collection, nor
+    given up on in this run."""
+    left = []
+    for state_file in sorted(state.glob("*.json")):
+        converted_well = ready(state_file) if wanted(state_file.stem, drs) and state_file.stem not in failed else None
+        if converted_well and not sent_already(sent, state_file.stem, converted_well["attempt"], converted_well.get("successAt")):
+            left.append(state_file.stem)
+    return left
 
 
 if __name__ == "__main__":

@@ -53,6 +53,11 @@ def stopping(now: str | None = None) -> bool:
     return bool(stop_at) and stop_at <= now < "20"
 
 
+def stopped_by() -> str:
+    """What stopped the run, to be said: the file STOP or the time of STOP_AT."""
+    return "the file STOP" if (work() / "STOP").exists() else f"STOP_AT {os.environ.get('STOP_AT', '')}".strip()
+
+
 def converting_file() -> Path:
     """Where convert-all.py notes its process id while it runs."""
     return work() / "converting.pid"
