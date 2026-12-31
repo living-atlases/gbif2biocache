@@ -69,6 +69,28 @@ def converting() -> bool:
     return True
 
 
+def noted_attempt(note: dict) -> int | None:
+    """The attempt a note of prep/ is of. A note written before it said so is of the attempt its
+    folders are named after: exports/<key>/<attempt> or parts/<name>/<key>/<attempt>."""
+    if note.get("attempt") is not None:
+        return int(note["attempt"])
+    try:
+        return int(Path(note["tasks"][0][1]).name)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
+def attempt_of(state: dict) -> int | None:
+    """The attempt a state of state/ is of. One written before it said so is of its note's."""
+    if state.get("attempt") is not None:
+        return int(state["attempt"])
+    dr = state.get("dr") or str(state.get("name", "")).split(".")[0]
+    try:
+        return noted_attempt(json.loads((work() / "prep" / f"{dr}.json").read_text()))
+    except (OSError, ValueError):
+        return None
+
+
 def get_json(url: str, data: dict | None = None, timeout: int = 120):
     body = urllib.parse.urlencode(data).encode() if data else None
     with urllib.request.urlopen(urllib.request.Request(url, data=body), timeout=timeout) as response:

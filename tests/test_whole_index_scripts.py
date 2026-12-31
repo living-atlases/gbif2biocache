@@ -584,12 +584,17 @@ def test_a_newer_attempt_drops_what_was_done_of_the_resource(script, monkeypatch
 
 def test_a_note_of_before_says_its_attempt_by_its_folder(script, tmp_path):
     convert_all = script("convert-all")
-    assert convert_all.noted_attempt({"attempt": 4, "tasks": []}) == 4
-    assert convert_all.noted_attempt({"tasks": [["dr1", str(tmp_path / "exports" / "k" / "2"), "ids"]]}) == 2
-    assert convert_all.noted_attempt({"tasks": [["dr1.p001", str(tmp_path / "parts" / "dr1.p001" / "k" / "7"), "ids"]]}) == 7
-    assert convert_all.noted_attempt({}) is None
+    common = convert_all.common
+    assert common.noted_attempt({"attempt": 4, "tasks": []}) == 4
+    assert common.noted_attempt({"tasks": [["dr1", str(tmp_path / "exports" / "k" / "2"), "ids"]]}) == 2
+    assert common.noted_attempt({"tasks": [["dr1.p001", str(tmp_path / "parts" / "dr1.p001" / "k" / "7"), "ids"]]}) == 7
+    assert common.noted_attempt({}) is None
     (tmp_path / "prep").mkdir()
     (tmp_path / "prep" / "dr1.json").write_text(json.dumps({"tasks": [["dr1", str(tmp_path / "exports" / "k" / "2"), "ids"]]}))
+    # a state of before is of its note's attempt
+    assert common.attempt_of({"name": "dr1", "dr": "dr1", "ok": True}) == 2
+    assert common.attempt_of({"name": "dr1", "dr": "dr1", "attempt": 3}) == 3
+    assert common.attempt_of({"name": "dr5", "dr": "dr5", "ok": True}) is None
     assert not convert_all.forget_outdated({"dr": "dr1", "attempt": 2})
     assert convert_all.forget_outdated({"dr": "dr1", "attempt": 3}) and not (tmp_path / "prep" / "dr1.json").exists()
 
@@ -690,3 +695,39 @@ def test_a_collection_that_does_not_exist_has_nothing_loaded(script, monkeypatch
     monkeypatch.setattr(resources, "get", get)
     assert resources.main([*base, "--status-out", str(tmp_path / "s.json")]) == 0
     assert json.loads((tmp_path / "s.json").read_text())["collectionExists"] is None
+
+
+def test_states_of_before_and_of_now_of_a_resource_are_deleted_once(sender, tmp_path, monkeypatch):
+    monkeypatch.setenv("SOLR_NODES", ",".join(NODES))
+    monkeypatch.setenv("COLLECTION", "g2b-test-a")
+    (tmp_path / "prep").mkdir()
+    tasks = [[f"dr1.p00{n}", str(tmp_path / "parts" / f"dr1.p00{n}" / "k" / "2"), "ids"] for n in (1, 2, 3)]
+    (tmp_path / "prep" / "dr1.json").write_text(json.dumps({"dr": "dr1", "tasks": tasks}))  # a note of before
+    for name in ("dr1.p001", "dr1.p002"):  # converted before the states said their attempt
+        state(tmp_path, name)
+        data = json.loads((tmp_path / "state" / f"{name}.json").read_text())
+        del data["attempt"]
+        (tmp_path / "state" / f"{name}.json").write_text(json.dumps(data))
+    state(tmp_path, "dr1.p003", attempt=2)
+    send_all, commands = sender()
+    assert send_all.main(["--until-done"]) == 0
+    assert len(commands) == 3 and [uid for _, uid in FakeSolr.deleted] == ["dr1"]
+    assert {json.loads(path.read_text())["attempt"] for path in (tmp_path / "sent" / "g2b-test-a").glob("*.json")} == {2}
+
+
+def test_a_forget_cut_half_way_is_done_again(script, monkeypatch, tmp_path):
+    convert_all = script("convert-all")
+    done_before(tmp_path, "dr1", 2, parts=2)
+    rmtree, cut = convert_all.shutil.rmtree, [True]
+
+    def killed_once(*args, **kwargs):  # the process killed while it removed the parts
+        if cut.pop() if cut else False:
+            raise KeyboardInterrupt
+        rmtree(*args, **kwargs)
+
+    monkeypatch.setattr(convert_all.shutil, "rmtree", killed_once)
+    with pytest.raises(KeyboardInterrupt):
+        convert_all.forget("dr1")
+    assert (tmp_path / "prep" / "dr1.json").exists()  # so the next run forgets it again
+    assert convert_all.forget_outdated({"dr": "dr1", "attempt": 3})
+    assert not (tmp_path / "prep" / "dr1.json").exists() and not list((tmp_path / "parts").iterdir())

@@ -126,17 +126,6 @@ def groups(files: list[tuple[str, int]], records: int, split: int = SPLIT, part:
     return [names for _, names in weighed]
 
 
-def noted_attempt(note: dict) -> int | None:
-    """The attempt a note of prep/ is of. A note written before it said so is of the attempt its
-    folders are named after: exports/<key>/<attempt> or parts/<name>/<key>/<attempt>."""
-    if note.get("attempt") is not None:
-        return int(note["attempt"])
-    try:
-        return int(Path(note["tasks"][0][1]).name)
-    except (KeyError, IndexError, TypeError, ValueError):
-        return None
-
-
 def mine(dr: str, folder: Path, suffix: str = "") -> list[Path]:
     """The files of a resource in a folder: `dr1.json` and its parts `dr1.p001.json`, never
     those of `dr10`."""
@@ -144,9 +133,8 @@ def mine(dr: str, folder: Path, suffix: str = "") -> list[Path]:
 
 
 def forget(dr: str) -> None:
-    """Drop what was done of a resource: its note, states, documents, parts, ids and the marks
-    of having sent it, to any collection. The note first, so nothing reads half of it."""
-    (G / "prep" / f"{dr}.json").unlink(missing_ok=True)
+    """Drop what was done of a resource: its states, documents, parts, ids, the marks of having
+    sent it, to any collection, and last its note: a forget cut half way is done again."""
     for path in mine(dr, G / "state", ".json"):
         path.unlink(missing_ok=True)
     for path in [*mine(dr, G / "docs", ".jsonl.gz"), *mine(f".tmp-{dr}", G / "docs", ".jsonl.gz")]:
@@ -160,6 +148,7 @@ def forget(dr: str) -> None:
             if sent.is_dir():
                 for path in mine(dr, sent, ".json"):
                     path.unlink(missing_ok=True)
+    (G / "prep" / f"{dr}.json").unlink(missing_ok=True)
 
 
 def forget_outdated(row: dict) -> bool:
@@ -167,7 +156,7 @@ def forget_outdated(row: dict) -> bool:
     True when it did."""
     note = G / "prep" / f"{row['dr']}.json"
     try:
-        attempt = noted_attempt(json.loads(note.read_text()))
+        attempt = common.noted_attempt(json.loads(note.read_text()))
     except FileNotFoundError:
         return False
     except ValueError:  # a note half written: done again

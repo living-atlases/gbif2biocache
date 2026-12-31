@@ -100,12 +100,16 @@ def wait_whole(nodes: list[str], collection: str) -> None:
 
 
 def ready(state_file: Path) -> dict | None:
-    """The state of a file converted well, or None: not converted, failed, or being written."""
+    """The state of a file converted well, with its attempt, or None: not converted, failed, or
+    being written."""
     try:
         state = json.loads(state_file.read_text())
     except (OSError, ValueError):
         return None
-    return state if state.get("ok") else None
+    if not state.get("ok"):
+        return None
+    state["attempt"] = common.attempt_of(state)  # a state of before says it by its note
+    return state
 
 
 def converted(state_file: Path) -> bool:
