@@ -127,11 +127,19 @@ def mark(sent: Path, name: str, attempt=2, ok=True) -> None:
     (sent / f"{name}.json").write_text(json.dumps({"dr": name, "attempt": attempt, "ok": ok, "documents": 7}))
 
 
+class Everything(dict):
+    """The documents per data resource of a collection that has some of every one."""
+
+    def __contains__(self, key):
+        return True
+
+
 @pytest.fixture
 def sender(script, monkeypatch):
     """send-all.py with Solr, `gbif2biocache send` and the waits faked: the commands it ran."""
 
-    def load(fails=()):
+    def load(fails=(), documents=None):
+        """`documents`: what the collection has of each data resource; by default, of every one."""
         send_all = script("send-all")
         commands = []
 
@@ -145,6 +153,7 @@ def sender(script, monkeypatch):
         monkeypatch.setattr(send_all, "Solr", FakeSolr)
         monkeypatch.setattr(send_all, "wait_whole", lambda nodes, collection: None)
         monkeypatch.setattr(send_all, "exists", lambda nodes, collection: True)
+        monkeypatch.setattr(send_all, "documents_per_resource", lambda nodes, collection: Everything() if documents is None else documents)
         monkeypatch.setattr(send_all.time, "sleep", lambda seconds: None)
         return send_all, commands
 
@@ -986,3 +995,48 @@ def test_send_all_given_uids_sends_only_theirs(sender, tmp_path, monkeypatch):
     assert send_all.main(["dr2", "--until-done"]) == 0 and [Path(command[2]).name for command in commands] == ["dr2.jsonl.gz"]
     send_all, commands = sender()
     assert send_all.main(["--until-done"]) == 0 and [Path(command[2]).name for command in commands] == ["dr10.jsonl.gz"]
+
+
+def test_a_collection_made_again_gets_what_its_marks_say_was_sent(sender, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SOLR_NODES", ",".join(NODES))
+    monkeypatch.setenv("COLLECTION", "g2b-test-a")
+    sent = tmp_path / "sent" / "g2b-test-a"
+    for name in ("dr1", "dr2.p001", "dr2.p002", "dr3", "dr4"):
+        state(tmp_path, name)
+        mark(sent, name)
+    mark(tmp_path / "sent-clusters" / "g2b-test-a", "dr2.p001")
+    mark(tmp_path / "sent" / "g2b-test-b", "dr2")  # of another collection: never touched
+    (sent / "dr3.json").write_text(json.dumps({"dr": "dr3", "attempt": 2, "ok": True, "documents": 0}))  # had none to send
+    send_all, commands = sender(documents={"dr1": 7})
+    assert send_all.main(["--until-done", "dr1", "dr2", "dr3"]) == 0
+    assert sorted(Path(command[2]).name for command in commands) == ["dr2.p001.jsonl.gz", "dr2.p002.jsonl.gz"]
+    assert [uid for _, uid in FakeSolr.deleted] == ["dr2"]
+    assert not (tmp_path / "sent-clusters" / "g2b-test-a" / "dr2.p001.json").exists()
+    assert (tmp_path / "sent" / "g2b-test-b" / "dr2.json").exists() and (sent / "dr3.json").exists()
+    assert (sent / "dr4.json").exists()  # not asked: left alone
+    out = capsys.readouterr().out
+    assert out.count("its marks dropped") == 1 and "dr2: marked as sent to g2b-test-a, which has no documents of it" in out
+
+
+def test_the_documents_per_resource_are_asked_in_one_query(script, monkeypatch, tmp_path, capsys):
+    send_all = script("send-all")
+    asked = []
+
+    def get_json(url, data=None, timeout=120):
+        asked.append((url, data))
+        if url.startswith(NODES[0]):
+            raise OSError("refused")
+        return {"response": {"numFound": 9}, "facet_counts": {"facet_fields": {"dataResourceUid": ["dr1", 7, "dr2", 2]}}}
+
+    monkeypatch.setattr(send_all.common, "get_json", get_json)
+    assert send_all.documents_per_resource(NODES, "g2b-test-a") == {"dr1": 7, "dr2": 2}
+    assert [url for url, _ in asked] == [f"{node}/g2b-test-a/select" for node in NODES]  # the second node, as the first did not answer
+    query = asked[-1][1]
+    assert query["rows"] == 0 and query["facet.limit"] == -1 and query["facet.field"] == "dataResourceUid"
+
+    # no node answers: not known, so every mark is kept
+    monkeypatch.setattr(send_all.common, "get_json", lambda url, data=None, timeout=120: (_ for _ in ()).throw(OSError("refused")))
+    mark(tmp_path / "sent" / "g2b-test-a", "dr1")
+    send_all.forget_lost(NODES, "g2b-test-a", set())
+    assert (tmp_path / "sent" / "g2b-test-a" / "dr1.json").exists()
+    assert "could not be counted: its marks of sent are kept" in capsys.readouterr().out

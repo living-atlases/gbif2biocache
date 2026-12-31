@@ -11,7 +11,10 @@ It waits while the collection is not whole (a node down, a replica not active), 
 again when a send fails (the same ids again do no harm) and notes each file sent, with the
 attempt of the export it comes from and when GBIF wrote it (`successAt`), in the folder of the run
 (`sent/<collection>/`): a second run sends what is left, and a file is sent again to another
-collection, or when it is of a newer attempt or of the same one written again.
+collection, or when it is of a newer attempt or of the same one written again. At the start it
+asks the collection, in one facet query, how many documents it has of each data resource, and
+drops the marks of those it has none of, so a collection deleted and made again with the same
+name gets them again; only committed documents are counted.
 
     python send-all.py [--until-done] [dr123 …]
 
@@ -156,6 +159,49 @@ def clear(dr: str, attempt: int | None, solr: str, sent: Path, success_at: str |
         cleared.add((dr, attempt, success_at))
 
 
+def documents_per_resource(nodes: list[str], collection: str) -> dict[str, int] | None:
+    """The documents the collection has of each data resource, by the first node that answers:
+    one facet query, no documents, nothing written. Only those committed are counted. None when
+    no node answers."""
+    for node in nodes:
+        try:
+            return common.facet(f"{node}/{collection}", "dataResourceUid")[1]
+        except Exception:  # noqa: BLE001, S112 - the next node may answer
+            continue
+    return None
+
+
+def forget_lost(nodes: list[str], collection: str, drs: set[str]) -> None:
+    """Drop the marks of having sent to the collection the data resources it has no documents
+    of, in sent/<collection>/ and sent-clusters/<collection>/: a collection deleted and made
+    again with the same name has lost them, and they are sent again. A resource whose marks say
+    it had no documents to send is left alone, and so are those not asked when uids are given."""
+    documents = documents_per_resource(nodes, collection)
+    if documents is None:
+        print(time.strftime("%T"), f"the documents of {collection} per data resource could not be counted: its marks of sent are kept", flush=True)
+        return
+    marks: dict[str, list[Path]] = {}
+    loaded: set[str] = set()
+    for top in (G / "sent" / collection, G / "sent-clusters" / collection):
+        for path in sorted(top.glob("*.json")) if top.is_dir() else ():
+            dr = path.stem.split(".")[0]
+            if not wanted(dr, drs):
+                continue
+            try:
+                mark = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            marks.setdefault(dr, []).append(path)
+            if mark.get("ok") and mark.get("documents"):
+                loaded.add(dr)
+    for dr in sorted(loaded):
+        if dr in documents:
+            continue
+        for path in marks[dr]:
+            path.unlink(missing_ok=True)
+        print(time.strftime("%T"), f"{dr}: marked as sent to {collection}, which has no documents of it: its marks dropped, to be sent again", flush=True)
+
+
 def send(name: str, attempt: int | None, nodes: list[str], collection: str, sent: Path, success_at: str | None = None) -> None:
     key = (name, attempt, success_at)
     wait_whole(nodes, collection)
@@ -217,6 +263,7 @@ def sending(args: argparse.Namespace, nodes: list[str], collection: str) -> int:
         return 1
     state, sent = G / "state", G / ("sent-clusters" if CLUSTERS else "sent") / collection
     sent.mkdir(parents=True, exist_ok=True)
+    forget_lost(nodes, collection, drs)
     pending: dict[Future, str] = {}
     with ThreadPoolExecutor(STREAMS) as pool:
         idle = 0
