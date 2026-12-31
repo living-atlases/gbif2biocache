@@ -1,6 +1,7 @@
 """Convert every data resource of a list, several at a time. Per resource: download its export
 from GBIF's bucket, read the ids la-pipelines keeps for its records (its identifier files in
-HDFS, which are only read) and convert it to a file of documents. A resource of many records
+HDFS, which are only read; only with IDS_SOURCE set: without it every record gets the id derived
+from its gbifID) and convert it to a file of documents. A resource of many records
 is converted in parts, some of its Parquet files each: one process converts some 650 records
 a second.
 
@@ -89,6 +90,17 @@ def download(key: str, attempt: int) -> tuple[Path, int]:
     return out.parent, sum(int(size) for _, size in files)
 
 
+def ids_source() -> str:
+    """Where la-pipelines' identifier files of a resource are, {dr} its uid; empty when the
+    records are to get the id derived from their gbifID instead."""
+    return os.environ.get("IDS_SOURCE", "").strip()
+
+
+def with_ids(noted: dict) -> bool:
+    """Whether what a prep note says was done kept la-pipelines' ids: its tasks name an ids file."""
+    return any(len(task) > 2 and task[2] for task in noted.get("tasks", []))
+
+
 def read_ids(dr: str):
     """key -> id, from la-pipelines' own identifier files: every record the resource has had,
     the removed ones too, so a record that comes back keeps its id."""
@@ -97,7 +109,7 @@ def read_ids(dr: str):
     tmp = G / "tmp" / f"idavro-{dr}"
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
-    source = common.setting("IDS_SOURCE").format(dr=dr)
+    source = ids_source().format(dr=dr)
     got = subprocess.run([os.environ.get("HDFS", "hdfs"), "dfs", "-get", "-f", source, str(tmp)], capture_output=True, text=True)
     if got.returncode:
         raise RuntimeError(f"{dr}: identifier files not read: {got.stderr[-300:]}")
@@ -163,7 +175,12 @@ def forget_outdated(row: dict) -> bool:
     except FileNotFoundError:
         return False
     except ValueError:  # a note half written: done again
-        attempt, success = None, None
+        attempt, success, noted = None, None, {}
+    if attempt == int(row["attempt"]) and with_ids(noted) != bool(ids_source()):
+        kept = "kept la-pipelines' ids" if with_ids(noted) else "gave the ids derived from the gbifID"
+        print(time.strftime("%T"), row["dr"], f"was done in a run that {kept}, this one does not: done again", flush=True)
+        forget(row["dr"])
+        return True
     if attempt == int(row["attempt"]):
         if not common.newer_success(row.get("successAt"), success):
             return False
@@ -193,13 +210,15 @@ def prepare(row: dict) -> list[tuple[str, str, str]]:
     files = [(str(f), f.stat().st_size) for f in (folder / "Occurrence").glob("*.parquet")]
     parts = groups(files, row["records"])
     t1 = time.time()
-    pairs, counts = read_ids(dr)
-    if len(parts) > 1:  # on disk, shared by the processes of its parts
-        ids_file = G / "ids" / f"{dr}.sqlite"
-        kept = ids_module.store(ids_file, pairs)
-    else:
-        ids_file = G / "ids" / f"{dr}.tsv"
-        kept = ids_module.write(ids_file, pairs)
+    ids_file, kept, counts = "", 0, {"ids_removed": 0}
+    if ids_source():
+        pairs, counts = read_ids(dr)
+        if len(parts) > 1:  # on disk, shared by the processes of its parts
+            ids_file = G / "ids" / f"{dr}.sqlite"
+            kept = ids_module.store(ids_file, pairs)
+        else:
+            ids_file = G / "ids" / f"{dr}.tsv"
+            kept = ids_module.write(ids_file, pairs)
     tasks = [(dr, str(folder), str(ids_file))]
     if len(parts) > 1:
         tasks = []
@@ -238,8 +257,8 @@ def convert(
     try:
         log = G / "logs" / f"convert-{name}.log"
         unfinished = G / "docs" / f".tmp-{name}.jsonl.gz"
-        command = ["/usr/bin/time", "-f", "TIME %e s %M KB", "gbif2biocache", "convert", folder, "--data-resource", dr, "--ids", ids_file,
-                   *options, "--names-cache", str(G / "cache" / "names.sqlite"), "--out", str(unfinished),
+        command = ["/usr/bin/time", "-f", "TIME %e s %M KB", "gbif2biocache", "convert", folder, "--data-resource", dr,
+                   *(["--ids", ids_file] if ids_file else []), *options, "--names-cache", str(G / "cache" / "names.sqlite"), "--out", str(unfinished),
                    "--report", str(G / "logs" / f"report-{name}.json")]  # fmt: skip
         with starting:  # one at a time, and the next only once this one has taken its memory
             while free_gb() < MIN_FREE_GB:
@@ -281,7 +300,6 @@ def convert(
 
 def main(argv: list[str]) -> int:
     options = common.setting("OPTS").split() + os.environ.get("EXTRA", "").split()
-    common.setting("IDS_SOURCE")
     for name in ("state", "ids", "parts", "prep", "docs", "logs", "tmp", "cache"):
         (G / name).mkdir(parents=True, exist_ok=True)
     rows = json.load(open(argv[0]))

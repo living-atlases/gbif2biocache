@@ -23,6 +23,7 @@ def script(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(FOLDER))
     for name in ("STOP_AT", "COLLECTION", "SOLR_NODES", "LIVE", "CLUSTERS"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("IDS_SOURCE", "hdfs://n/{dr}")  # la-pipelines' ids kept, unless a test says otherwise
     monkeypatch.delitem(sys.modules, "common", raising=False)
 
     def load(name: str) -> types.ModuleType:
@@ -598,6 +599,46 @@ def test_a_note_of_before_says_its_attempt_by_its_folder(script, tmp_path):
     assert common.attempt_of({"name": "dr5", "dr": "dr5", "ok": True}) is None
     assert not convert_all.forget_outdated({"dr": "dr1", "attempt": 2})
     assert convert_all.forget_outdated({"dr": "dr1", "attempt": 3}) and not (tmp_path / "prep" / "dr1.json").exists()
+
+
+def test_without_ids_source_the_ids_are_derived_from_the_gbifid(script, monkeypatch, tmp_path):
+    convert_all = script("convert-all")
+    monkeypatch.delenv("IDS_SOURCE")
+    export = tmp_path / "exports" / "k" / "2"
+
+    def download(key, attempt):
+        (export / "Occurrence").mkdir(parents=True, exist_ok=True)
+        (export / "Occurrence" / "a.parquet").write_bytes(b"abc")
+        (export / convert_all.fetch.NOTE).write_text("{}")
+        return export, 3
+
+    def no_hdfs(dr):
+        raise AssertionError("hdfs read without IDS_SOURCE")
+
+    monkeypatch.setattr(convert_all, "download", download)
+    monkeypatch.setattr(convert_all, "read_ids", no_hdfs)
+    for name in ("prep", "state", "docs", "logs", "ids"):
+        (tmp_path / name).mkdir(exist_ok=True)
+    tasks = convert_all.prepare({"dr": "dr1", "key": "k", "attempt": 2, "records": 10})
+    assert tasks == [("dr1", str(export), "")]
+    noted = json.loads((tmp_path / "prep" / "dr1.json").read_text())
+    assert noted["ids"] == 0 and not convert_all.with_ids(noted) and not list((tmp_path / "ids").iterdir())
+
+    started = fake_conversion(convert_all, monkeypatch, 0, "TIME 3.0 s 2048 KB\n7 documents\n")
+    (tmp_path / "docs" / ".tmp-dr1.jsonl.gz").write_text("")
+    convert_all.convert(*tasks[0], [], 2)
+    assert "--ids" not in started[0] and json.loads((tmp_path / "state" / "dr1.json").read_text())["ok"]
+
+    # the same attempt, in a run that keeps la-pipelines' ids: its ids change, so done again
+    assert not convert_all.forget_outdated({"dr": "dr1", "attempt": 2})
+    monkeypatch.setenv("IDS_SOURCE", "hdfs://n/{dr}")
+    assert convert_all.forget_outdated({"dr": "dr1", "attempt": 2})
+    assert not (tmp_path / "prep" / "dr1.json").exists() and not (tmp_path / "state" / "dr1.json").exists()
+    # and the other way round
+    done_before(tmp_path, "dr2", 2, parts=2)
+    assert not convert_all.forget_outdated({"dr": "dr2", "attempt": 2})
+    monkeypatch.delenv("IDS_SOURCE")
+    assert convert_all.forget_outdated({"dr": "dr2", "attempt": 2}) and not (tmp_path / "ids" / "dr2.sqlite").exists()
 
 
 def fake_conversion(convert_all, monkeypatch, code: int, output: str = ""):

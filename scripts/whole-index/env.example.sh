@@ -7,7 +7,9 @@ export G2B_WORK=/data/g2b
 # The options every `convert` gets (see the README of the tool).
 export OPTS="--collectory https://collections.example.org/ws --namematching https://namematching.example.org --match-by verbatim --time-zone Europe/Madrid --geocode $G2B_WORK/conf/geocode.json --lists https://lists.example.org --no-outlier-layers --sensitive https://sensitive.example.org --images https://images.example.org"
 
-# la-pipelines' identifier files of a data resource, {dr} being its uid, and the hdfs command.
+# la-pipelines' identifier files of a data resource, {dr} being its uid, and the hdfs command,
+# so every record keeps the id it has in the portal. Leave IDS_SOURCE out and every record gets
+# the id derived from its gbifID, which is the same in every run.
 export IDS_SOURCE='hdfs://namenode.example.org:9000/pipelines-data/{dr}/1/identifiers/ala_uuid/*.avro'
 export HDFS=hdfs
 
