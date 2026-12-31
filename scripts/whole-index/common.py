@@ -52,6 +52,23 @@ def stopping(now: str | None = None) -> bool:
     return bool(stop_at) and stop_at <= now < "20"
 
 
+def converting_file() -> Path:
+    """Where convert-all.py notes its process id while it runs."""
+    return work() / "converting.pid"
+
+
+def converting() -> bool:
+    """True while a convert-all.py of this run is alive: its pid file names a live process.
+    Asked by pid file and not by the command line, since any shell that started it (an ssh
+    session, a script) has `convert-all.py` in its own command line too."""
+    try:
+        pid = int(converting_file().read_text().strip())
+        os.kill(pid, 0)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def get_json(url: str, data: dict | None = None, timeout: int = 120):
     body = urllib.parse.urlencode(data).encode() if data else None
     with urllib.request.urlopen(urllib.request.Request(url, data=body), timeout=timeout) as response:

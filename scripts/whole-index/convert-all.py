@@ -236,9 +236,14 @@ def main(argv: list[str]) -> int:
         for task in tasks:
             converters.submit(convert, *task, options)
 
-    with ThreadPoolExecutor(PREPARERS) as preparers:
-        list(preparers.map(one, rows))
-    converters.shutdown(wait=True)
+    pid_file = common.converting_file()
+    pid_file.write_text(f"{os.getpid()}\n")
+    try:
+        with ThreadPoolExecutor(PREPARERS) as preparers:
+            list(preparers.map(one, rows))
+        converters.shutdown(wait=True)
+    finally:
+        pid_file.unlink(missing_ok=True)
     print(time.strftime("%T"), "convert-all finished", flush=True)
     return 0
 

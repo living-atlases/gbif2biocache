@@ -3,6 +3,7 @@ SolrCloud, HDFS or the bucket."""
 
 import importlib.util
 import json
+import os
 import py_compile
 import sys
 import types
@@ -322,3 +323,14 @@ def test_one_facet_query_says_what_the_collection_has(script, monkeypatch, tmp_p
         monkeypatch.setattr(resources, "get", get)
         found, compared_by = resources.loaded_per_resource("http://solr-1:8983/solr/biocache")
         assert compared_by == "date" and found["dr1"]["loadedAt"] == "2026-12-01T00:00:00Z" and len(asked) == 1 + refuse
+
+
+def test_send_all_knows_convert_all_runs_by_its_pid_file(script, tmp_path):
+    common = script("common")
+    assert not common.converting()  # no file
+    common.converting_file().write_text("not a pid\n")
+    assert not common.converting()
+    common.converting_file().write_text(f"{os.getpid()}\n")  # this process, alive
+    assert common.converting()
+    common.converting_file().write_text("999999999\n")  # no such process
+    assert not common.converting()

@@ -31,7 +31,7 @@ python compare-facets.py
 - `watch-solr.py` writes a file `STOP` in the folder of the run when a Solr node has little disk left or the portal's own collection answers slowly; the other two start nothing else once it is there. Remove the file to go on.
 - `count-resources.py` and `compare-facets.py` compare the trial with the portal's collection by counts: records per data resource, then the records of each value of some 50 fields. Give `compare-facets.py` field names to ask only those, the portal's layer fields among them.
 
-A second run of `convert-all.py` or `send-all.py` goes on where the first stopped: what is done is noted in `state/` and `sent/`. To convert a resource again, remove its files there and in `prep/`.
+`send-all.py --until-done` stops once nothing is left to send and `convert-all.py` is no longer running, which it knows by the pid file `converting.pid` in the folder of the run. A second run of `convert-all.py` or `send-all.py` goes on where the first stopped: what is done is noted in `state/` and `sent/`. To convert a resource again, remove its files there and in `prep/`.
 
 ## What was run and what was not
 

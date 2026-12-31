@@ -103,7 +103,7 @@ def main(argv: list[str]) -> int:
             for name in ready:
                 taken.add(name)
                 pool.submit(send, name, nodes, collection, sent)
-            converting = subprocess.run(["pgrep", "-f", "convert-all.py"], capture_output=True).returncode == 0
+            converting = common.converting()
             idle = 0 if (ready or converting) else idle + 1
             if idle > 3 and "--until-done" in argv:
                 break
