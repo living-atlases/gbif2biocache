@@ -56,6 +56,7 @@ One record becomes one document, in this order (later steps overwrite earlier on
 | `collectionUid`, `institutionUid` and their names | With `--collectory`: the collection the collectory maps the record's `institutionCode` and `collectionCode` to, and that collection's institution, as la-pipelines does. The institution linked to the data resource is not used. |
 | `license` | The licence the record was published with, by the name la-pipelines gives it (`CC-BY-NC 4.0 (Int)`; its list of patterns is copied here); for a record without one, the collectory's licence type (`CC-BY-NC`); without an attribution map, GBIF's. |
 | `dynamicProperties_gbifDatasetKey` | The GBIF dataset the record comes from. A data resource can hold many datasets, and a load replaces one of them by this key. |
+| `dynamicProperties_gbifAttempt`, `dynamicProperties_gbifSuccessAt` | The attempt of the export the record was converted from, and when GBIF wrote that attempt's `_SUCCESS` in the bucket. `fetch` notes both in `_fetched.json` next to the export; without that file the attempt is the folder's name and the time is left out. GBIF writes `_SUCCESS` again when it reprocesses an attempt in place, so a newer `_SUCCESS` in the bucket than in the index means the records are out of date even with the same attempt. |
 | `firstLoadedDate`, `lastProcessedDate`, `lastLoadDate` | When GBIF first saw the record, when GBIF interpreted it, when the conversion ran |
 
 4. **la-pipelines' own checks** (`ala.py`), read from its interpreters and written the same way:

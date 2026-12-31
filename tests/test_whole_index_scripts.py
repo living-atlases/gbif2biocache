@@ -123,3 +123,18 @@ def test_send_gives_each_file_to_a_node_in_turn_and_notes_it(script, monkeypatch
         "dr": "dr1", "ok": True, "documents": 7, "send_s": 0, "at": "", "tries": 1}  # fmt: skip
     assert not (sent / "bad.json").exists() and "bad" not in send_all.taken  # left to be sent again
     assert send_all.taken == {"dr1", "dr2"}
+
+
+def test_a_download_notes_its_attempt_and_success(script, monkeypatch, tmp_path):
+    convert_all = script("convert-all")
+    listing = (
+        "<ListBucketResult><Contents><Key>k/2/Occurrence/_SUCCESS</Key><LastModified>2026-12-04T09:41:12.000Z</LastModified>"
+        "<Size>0</Size></Contents><Contents><Key>k/2/Occurrence/a.parquet</Key><LastModified>2026-12-04T09:40:00.000Z</LastModified>"
+        "<Size>3</Size></Contents></ListBucketResult>"
+    )
+    monkeypatch.setattr(convert_all.urllib.request, "urlopen", lambda url, timeout: types.SimpleNamespace(read=lambda: listing.encode()))
+    monkeypatch.setattr(convert_all.urllib.request, "urlretrieve", lambda url, path: Path(path).write_bytes(b"abc"))
+    folder, size = convert_all.download("k", 2)
+    assert (folder, size) == (tmp_path / "exports" / "k" / "2", 3)
+    note = json.loads((folder / "_fetched.json").read_text())
+    assert note == {"datasetKey": "k", "attempt": "2", "successAt": "2026-12-04T09:41:12.000Z"}

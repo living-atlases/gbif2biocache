@@ -1,4 +1,5 @@
 import io
+import json
 import urllib.parse
 
 import pytest
@@ -18,6 +19,12 @@ OBJECTS = {
     f"{KEY}/223/verbatim/part-0.zstd.parquet": b"verbatims",
     f"{KEY}/223/multimedia/part-0.zstd.parquet": b"media",
     f"{KEY}/224/occurrence/part-0.zstd.parquet": b"half written",  # no _SUCCESS
+}
+# LastModified of some objects, as the bucket's listing gives it
+MODIFIED = {
+    f"{KEY}/222/_SUCCESS": "2026-11-02T08:00:00.000Z",
+    f"{KEY}/223/_SUCCESS": "2026-12-04T09:41:12.000Z",
+    f"{KEY}/223/occurrence/_SUCCESS": "2026-12-04T09:40:58.000Z",
 }
 
 
@@ -39,7 +46,10 @@ def bucket(page_size=1000):
         xml += f"<IsTruncated>{'true' if more else 'false'}</IsTruncated>"
         if more:
             xml += f"<NextContinuationToken>{start + page_size}</NextContinuationToken>"
-        xml += "".join(f"<Contents><Key>{key}</Key></Contents>" for key in page)
+        xml += "".join(
+            f"<Contents><Key>{key}</Key>" + (f"<LastModified>{MODIFIED[key]}</LastModified>" if key in MODIFIED else "") + "</Contents>"
+            for key in page
+        )
         return io.BytesIO((xml + "</ListBucketResult>").encode())
 
     opener.calls = calls
@@ -61,7 +71,7 @@ def test_latest_attempt_is_the_highest_finished_one():
 def test_fetch_downloads_the_two_tables_of_the_latest_attempt(tmp_path):
     target = fetch.fetch(BUCKET, KEY, tmp_path, bucket())
     assert target == tmp_path / KEY / "223"
-    files = sorted(str(p.relative_to(target)) for p in target.rglob("*") if p.is_file())
+    files = sorted(str(p.relative_to(target)) for p in target.rglob("*") if p.is_file() and p.name != fetch.NOTE)
     assert files == ["_export.json", "occurrence/part-0.zstd.parquet", "verbatim/part-0.zstd.parquet"]
     assert (target / "occurrence" / "part-0.zstd.parquet").read_bytes() == b"occurrences"
 
@@ -82,7 +92,7 @@ def test_fetch_downloads_the_pipelines_layout(tmp_path, monkeypatch):
     monkeypatch.setitem(OBJECTS, f"{nested}/4/Occurrence/part-0.zstd.parquet", b"half written")
     target = fetch.fetch(BUCKET, nested, tmp_path, bucket())
     assert target == tmp_path / nested / "3"
-    files = sorted(str(p.relative_to(target)) for p in target.rglob("*") if p.is_file())
+    files = sorted(str(p.relative_to(target)) for p in target.rglob("*") if p.is_file() and p.name != fetch.NOTE)
     assert files == ["Occurrence/part-0.zstd.parquet"]
     assert (target / "Occurrence" / "part-0.zstd.parquet").read_bytes() == b"third"
 
@@ -98,12 +108,38 @@ def test_fetch_takes_the_slice_of_a_country_when_there_is_one(tmp_path, monkeypa
     monkeypatch.setitem(OBJECTS, f"{world}/238/Occurrence/part-0.zstd.parquet", b"the whole world")
     # Spain's slice is finished in attempt 237 only
     target = fetch.fetch(BUCKET, world, tmp_path / "es", bucket(), countries=["es"])
-    files = sorted(str(p.relative_to(target)) for p in target.rglob("*") if p.is_file())
+    files = sorted(str(p.relative_to(target)) for p in target.rglob("*") if p.is_file() and p.name != fetch.NOTE)
     assert target.name == "237" and files == ["country_splits/Occurrence/ES/part-0.zstd.parquet"]
     # Portugal's is in 238, the newest
     assert fetch.fetch(BUCKET, world, tmp_path / "pt", bucket(), countries=["PT"]).name == "238"
     # a country without a slice, or no country: the whole dataset of the latest attempt
     for countries in (["FR"], None):
         target = fetch.fetch(BUCKET, world, tmp_path / str(countries), bucket(), countries=countries)
-        files = sorted(str(p.relative_to(target)) for p in target.rglob("*") if p.is_file())
+        files = sorted(str(p.relative_to(target)) for p in target.rglob("*") if p.is_file() and p.name != fetch.NOTE)
         assert target.name == "238" and files == ["Occurrence/part-0.zstd.parquet"]
+
+
+def test_fetch_notes_the_attempt_and_when_its_success_was_written(tmp_path):
+    target = fetch.fetch(BUCKET, KEY, tmp_path, bucket())
+    note = json.loads((target / fetch.NOTE).read_text())
+    assert note == {"datasetKey": KEY, "attempt": "223", "successAt": "2026-12-04T09:41:12.000Z"}
+    assert fetch.export_version(target) == ("223", "2026-12-04T09:41:12.000Z")
+
+
+def test_the_success_of_what_is_taken():
+    objects = [
+        (f"{KEY}/5/Occurrence/_SUCCESS", "2026-12-01T00:00:00.000Z"),
+        (f"{KEY}/5/Event/_SUCCESS", "2026-12-02T00:00:00.000Z"),  # the newer of the two
+        (f"{KEY}/5/country_splits/Occurrence/ES/_SUCCESS", "2026-12-03T00:00:00.000Z"),
+        (f"{KEY}/5/country_splits/Occurrence/PT/_SUCCESS", "2026-12-05T00:00:00.000Z"),
+        (f"{KEY}/4/Occurrence/_SUCCESS", "2026-12-09T00:00:00.000Z"),  # another attempt
+    ]
+    assert fetch.success_at(objects, KEY, "5") == "2026-12-02T00:00:00.000Z"
+    assert fetch.success_at(objects, KEY, "5", ["country_splits/Occurrence/ES/"]) == "2026-12-03T00:00:00.000Z"
+    assert fetch.success_at(objects, KEY, "6") is None
+
+
+def test_an_export_without_a_note_takes_the_attempt_from_its_folder(tmp_path):
+    for name, attempt in (("223", "223"), ("attempt=142", "142"), ("export", None)):
+        (tmp_path / name).mkdir()
+        assert fetch.export_version(tmp_path / name) == (attempt, None)

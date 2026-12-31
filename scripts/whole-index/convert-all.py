@@ -28,6 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import common
+from gbif2biocache import fetch
 
 BUCKET = os.environ.get("BUCKET", "https://gbif-pipelines-experimental.s3.eu-north-1.amazonaws.com/")
 WORKERS = int(os.environ.get("WORKERS", "5"))  # conversions at a time
@@ -51,13 +52,15 @@ def free_gb() -> float:
 def download(key: str, attempt: int) -> tuple[Path, int]:
     out = G / "exports" / key / str(attempt) / "Occurrence"
     out.mkdir(parents=True, exist_ok=True)
-    files, token = [], None
+    files, token, success = [], None, None
     while True:
         query = {"list-type": "2", "prefix": f"{key}/{attempt}/Occurrence/", "max-keys": "1000"}
         if token:
             query["continuation-token"] = token
         text = urllib.request.urlopen(BUCKET + "?" + urllib.parse.urlencode(query), timeout=120).read().decode()
         files += re.findall(r"<Key>([^<]+)</Key>.*?<Size>(\d+)</Size>", text)
+        done = re.search(r"<Key>" + re.escape(query["prefix"]) + r"_SUCCESS</Key>\s*<LastModified>([^<]+)</LastModified>", text)
+        success = done.group(1) if done else success
         more = re.search(r"<NextContinuationToken>([^<]+)<", text)
         if not more:
             break
@@ -75,6 +78,8 @@ def download(key: str, attempt: int) -> tuple[Path, int]:
                 if tried == 3:
                     raise
                 time.sleep(5 * (tried + 1))
+    # the attempt and when GBIF wrote its _SUCCESS, for the conversion to put in every document
+    fetch.write_note(out.parent, key, attempt, success)
     return out.parent, sum(int(size) for _, size in files)
 
 
@@ -147,6 +152,7 @@ def prepare(row: dict) -> list[tuple[str, str, str]]:
             (root / "Occurrence").mkdir(parents=True)
             for f in names:
                 os.symlink(f, root / "Occurrence" / os.path.basename(f))
+            shutil.copy(folder / fetch.NOTE, root / fetch.NOTE)
             tasks.append((name, str(root), str(ids_file)))
     note.write_text(json.dumps({
         "dr": dr, "records_live": row["records"], "bytes": size, "files": len(files), "parts": len(parts), "ids": kept, **counts,

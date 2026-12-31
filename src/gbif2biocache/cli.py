@@ -284,12 +284,14 @@ def _conversion(args):
         answers = Answers(args.names_cache) if args.names_cache else None
         matcher = NameMatcher(args.namematching, by=args.match_by, answers=answers)
     collectory = Collectory(args.collectory) if args.collectory else None
+    attempt, success = fetch_module.export_version(args.export_dir)
     options = Options(
         checklist=args.checklist, id_mode=args.id_mode, time_zone=args.time_zone,
         ids=ids_module.load(args.ids) if args.ids else None, ids_key=args.ids_key,
         no_outlier_layers=args.no_outlier_layers,
         continent=args.continent,
         sex=args.sex, type_status=args.type_status, concept_names=args.concept_names,
+        attempt=attempt, success_at=success,
     )  # fmt: skip
     source = _attribution(args, args.export_dir, collectory)
     geocoder = geocode_module.Geocoder.from_file(args.geocode) if args.geocode else None

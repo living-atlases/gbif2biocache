@@ -342,3 +342,12 @@ def test_the_columns_la_pipelines_2_makes_a_date_of():
     assert ala.iso_plain("2001-08-01") == (2001, 8, 1) and ala.iso_plain(" 1989-07 ") == (1989, 7, None) and ala.iso_plain("1994") == (1994, None, None)
     assert ala.iso_plain("1900-01-00") is None and ala.iso_plain("2004-00-00") is None and ala.iso_plain("0000-07-01") is None
     assert ala.iso_plain("1982-10-0") is None and ala.iso_plain("2008-11-31") is None and ala.iso_plain("2001-08-01T10:00") is None and ala.iso_plain(None) is None
+
+
+def test_every_document_says_which_export_it_comes_from(schema):
+    occ = OCCURRENCES[0]
+    verb = {"gbifID": occ["gbifID"]}
+    doc = DocBuilder(schema, ATTRIBUTION, Options(now=NOW, attempt="223", success_at="2026-12-04T09:41:12.000Z")).build(occ, verb)
+    assert (doc["dynamicProperties_gbifAttempt"], doc["dynamicProperties_gbifSuccessAt"]) == ("223", "2026-12-04T09:41:12.000Z")
+    doc = DocBuilder(schema, ATTRIBUTION, Options(now=NOW)).build(occ, verb)
+    assert "dynamicProperties_gbifAttempt" not in doc and "dynamicProperties_gbifSuccessAt" not in doc

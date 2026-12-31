@@ -167,6 +167,8 @@ GEODETIC_DATUM = "EPSG:4326"
 DAY_PRECISION = 10
 
 DATASET_KEY_FIELD = "dynamicProperties_gbifDatasetKey"
+ATTEMPT_FIELD = "dynamicProperties_gbifAttempt"
+SUCCESS_AT_FIELD = "dynamicProperties_gbifSuccessAt"
 
 # The UUID of a record is the version 5 UUID of this URL followed by its gbifID, so anyone
 # can work it out again from the gbifID alone.
@@ -256,6 +258,11 @@ class Options:
     # "la-pipelines": its own reading (none for a record with a point). "gbif": GBIF's,
     # which has a layer of continents; the index then differs from one la-pipelines built.
     continent: str = "la-pipelines"
+    # Which export of GBIF the records come from: its attempt and when GBIF wrote its
+    # `_SUCCESS` (fetch.export_version). Written in every document, so a later look at the
+    # index can tell a record loaded from an older attempt, or from one reprocessed since.
+    attempt: str | None = None
+    success_at: str | None = None
 
 
 @dataclass
@@ -506,6 +513,8 @@ class DocBuilder:
         # Which GBIF dataset the record comes from: a data resource can hold many (the
         # repatriated one), and a load replaces one of them by this key.
         self._put(doc, DATASET_KEY_FIELD, occ.get("datasetKey"))
+        self._put(doc, ATTEMPT_FIELD, self.options.attempt)
+        self._put(doc, SUCCESS_AT_FIELD, self.options.success_at)
         # la-pipelines sets these when it loads and processes a record. Here: when GBIF first
         # saw the record, when GBIF interpreted it, and when this conversion ran.
         first = solr_date(occ.get("fragmentCreated")) or solr_date(occ.get("lastCrawled"))
