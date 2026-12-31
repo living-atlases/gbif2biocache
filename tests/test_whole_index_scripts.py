@@ -159,19 +159,19 @@ def test_send_gives_each_file_to_a_node_in_turn_and_notes_it(sender, tmp_path):
     sent.mkdir(parents=True)
     for name in ("dr1", "dr2", "bad"):
         state(tmp_path, name)
-        send_all.taken.add((name, 2))
+        send_all.taken.add((name, 2, None))
         send_all.send(name, 2, NODES, "g2b-test-x", sent)
 
     assert [command[4] for command in commands] == [f"http://solr-{n}:8983/solr/g2b-test-x" for n in (1, 2, 1)]
     assert commands[0][:3] == ["gbif2biocache", "send", str(tmp_path / "docs" / "dr1.jsonl.gz")]
     assert commands[0][5:] == ["--allow-remote", "--replace", "none", "--no-commit"]
     assert json.loads((sent / "dr1.json").read_text()) | {"send_s": 0, "at": ""} == {
-        "dr": "dr1", "attempt": 2, "ok": True, "documents": 7, "send_s": 0, "at": "", "tries": 1}  # fmt: skip
-    assert not (sent / "bad.json").exists() and ("bad", 2) not in send_all.taken  # left to be sent again
-    assert send_all.taken == {("dr1", 2), ("dr2", 2)}
+        "dr": "dr1", "attempt": 2, "successAt": None, "ok": True, "documents": 7, "send_s": 0, "at": "", "tries": 1}  # fmt: skip
+    assert not (sent / "bad.json").exists() and ("bad", 2, None) not in send_all.taken  # left to be sent again
+    assert send_all.taken == {("dr1", 2, None), ("dr2", 2, None)}
     # the documents of each resource were deleted first, once, on the node its file went to
     assert FakeSolr.deleted == [(f"http://solr-{n}:8983/solr/g2b-test-x", dr) for n, dr in ((1, "dr1"), (2, "dr2"), (1, "bad"))]
-    send_all.taken.discard(("bad", 2))
+    send_all.taken.discard(("bad", 2, None))
     send_all.send("bad", 2, NODES, "g2b-test-x", sent)
     assert len(FakeSolr.deleted) == 3  # not again for its second try
 
@@ -180,9 +180,9 @@ def test_a_file_of_a_newer_attempt_or_dropped_is_not_sent(sender, tmp_path):
     send_all, commands = sender()
     sent = tmp_path / "sent" / "g2b-test-x"
     state(tmp_path, "dr1", attempt=3)  # convert-all did it again from a newer attempt
-    send_all.taken.add(("dr1", 2))
+    send_all.taken.add(("dr1", 2, None))
     send_all.send("dr1", 2, NODES, "g2b-test-x", sent)
-    send_all.taken.add(("dr2", 2))
+    send_all.taken.add(("dr2", 2, None))
     send_all.send("dr2", 2, NODES, "g2b-test-x", sent)  # its state was dropped
     assert commands == [] and FakeSolr.deleted == [] and send_all.taken == set() and send_all.failed == set()
 
@@ -246,7 +246,7 @@ def test_a_failed_delete_sends_nothing_of_the_resource(sender, tmp_path):
     state(tmp_path, "dr1")
     FakeSolr.fail = True
     send_all.send("dr1", 2, NODES, "g2b-test-x", sent)
-    assert commands == [] and send_all.tries == {("dr1", 2): 1} and not (sent / "dr1.json").exists()
+    assert commands == [] and send_all.tries == {("dr1", 2, None): 1} and not (sent / "dr1.json").exists()
     FakeSolr.fail = False
     send_all.send("dr1", 2, NODES, "g2b-test-x", sent)
     assert len(commands) == 1 and [uid for _, uid in FakeSolr.deleted] == ["dr1"]
@@ -467,9 +467,10 @@ OUT = """[
   "key": "11111111-1111-1111-1111-111111111111",
   "attempt": 2,
   "records": 100,
-  "bytes": 15
+  "bytes": 15,
+  "successAt": "2026-12-04T09:41:12.000Z"
  }
-]"""
+]"""  # the same with --status-out and --collection or without; successAt tells a reprocessed attempt
 
 
 def test_the_list_for_convert_all_does_not_change(script, monkeypatch, tmp_path):
@@ -658,7 +659,7 @@ def test_convert_all_fails_when_a_resource_fails(script, monkeypatch, tmp_path, 
     assert convert_all.main([str(tmp_path / "resources.json")]) == 1
     assert convert_all.failed == {"dr2", "dr3"}
     assert json.loads((tmp_path / "state" / "dr2.json").read_text()) | {"error": ""} == {
-        "name": "dr2", "dr": "dr2", "attempt": 2, "ok": False, "error": ""}  # fmt: skip
+        "name": "dr2", "dr": "dr2", "attempt": 2, "successAt": None, "ok": False, "error": ""}  # fmt: skip
     assert json.loads((tmp_path / "state" / "dr3.json").read_text())["ok"] is False
     assert "2 resources failed: dr2 dr3" in capsys.readouterr().out
     assert not convert_all.common.converting_file().exists()
@@ -731,3 +732,67 @@ def test_a_forget_cut_half_way_is_done_again(script, monkeypatch, tmp_path):
     assert (tmp_path / "prep" / "dr1.json").exists()  # so the next run forgets it again
     assert convert_all.forget_outdated({"dr": "dr1", "attempt": 3})
     assert not (tmp_path / "prep" / "dr1.json").exists() and not list((tmp_path / "parts").iterdir())
+
+
+def test_the_same_attempt_written_again_is_done_again(script, monkeypatch, tmp_path):
+    convert_all = script("convert-all")
+    common = convert_all.common
+    assert common.same_success("2026-12-04T09:41:12.000Z", "2026-12-04T09:41:12Z") and common.same_success(None, "2026-12-04T09:41:12Z")
+    assert not common.same_success("2026-12-04T09:41:12Z", "2026-12-20T00:00:00Z")
+    assert common.newer_success("2026-12-20T00:00:00.000Z", "2026-12-04T09:41:12Z")
+    assert not common.newer_success("2026-12-04T09:41:12Z", "2026-12-20T00:00:00Z") and not common.newer_success("2026-12-20T00:00:00Z", None)
+
+    done_before(tmp_path, "dr1", 2, parts=2)
+    note = tmp_path / "prep" / "dr1.json"
+    note.write_text(json.dumps(json.loads(note.read_text()) | {"successAt": "2026-12-04T09:41:12.000Z"}))
+    (tmp_path / "exports" / "k" / "2" / "Occurrence").mkdir(parents=True)
+    (tmp_path / "exports" / "k" / "2" / "Occurrence" / "gone.parquet").write_bytes(b"x")
+    row = {"dr": "dr1", "key": "k", "attempt": 2, "records": 10}
+    # the same time, written otherwise, or no time on either side: kept
+    for success in ("2026-12-04T09:41:12Z", None, "2026-11-01T00:00:00Z"):
+        assert not convert_all.forget_outdated(row | {"successAt": success})
+    assert note.exists() and (tmp_path / "state" / "dr1.p001.json").exists()
+    # GBIF wrote attempt 2 again: what was done of it, and its download, go
+    assert convert_all.forget_outdated(row | {"successAt": "2026-12-20T00:30:00.000Z"})
+    assert not note.exists() and not list((tmp_path / "state").glob("dr1.*")) and not (tmp_path / "exports" / "k" / "2").exists()
+    assert not list((tmp_path / "sent" / "g2b-test-a").glob("dr1.*"))
+
+    # the state of a conversion says the time too, and one of another time is converted again
+    for name in ("docs", "logs"):
+        (tmp_path / name).mkdir(exist_ok=True)
+    started = fake_conversion(convert_all, monkeypatch, 0, "7 documents\n")
+    folder = str(tmp_path / "exports" / "k" / "2")
+    for success in ("2026-12-04T09:41:12.000Z", "2026-12-04T09:41:12.000Z", "2026-12-20T00:30:00.000Z"):
+        (tmp_path / "docs" / ".tmp-dr1.jsonl.gz").write_text("")
+        convert_all.convert("dr1", folder, "ids", [], 2, success)
+    assert len(started) == 2 and json.loads((tmp_path / "state" / "dr1.json").read_text())["successAt"] == "2026-12-20T00:30:00.000Z"
+
+
+def test_send_all_sends_a_file_written_again_by_gbif(sender, tmp_path, monkeypatch):
+    monkeypatch.setenv("SOLR_NODES", ",".join(NODES))
+    monkeypatch.setenv("COLLECTION", "g2b-test-a")
+    sent = tmp_path / "sent" / "g2b-test-a"
+    state(tmp_path, "dr1")
+    data = json.loads((tmp_path / "state" / "dr1.json").read_text())
+    (tmp_path / "state" / "dr1.json").write_text(json.dumps(data | {"successAt": "2026-12-20T00:30:00.000Z"}))
+    mark(sent, "dr1")  # a mark without the time: the attempt alone says it was sent
+    send_all, commands = sender()
+    assert send_all.main(["--until-done"]) == 0 and commands == []
+    (sent / "dr1.json").write_text(json.dumps({"dr": "dr1", "attempt": 2, "successAt": "2026-12-04T09:41:12.000Z", "ok": True}))
+    send_all, commands = sender()
+    assert send_all.main(["--until-done"]) == 0 and len(commands) == 1 and [uid for _, uid in FakeSolr.deleted] == ["dr1"]
+    assert json.loads((sent / "dr1.json").read_text())["successAt"] == "2026-12-20T00:30:00.000Z"
+
+
+def test_send_all_given_uids_sends_only_theirs(sender, tmp_path, monkeypatch):
+    monkeypatch.setenv("SOLR_NODES", ",".join(NODES))
+    monkeypatch.setenv("COLLECTION", "g2b-test-a")
+    for name in ("dr1.p001", "dr1.p002", "dr10", "dr2"):
+        state(tmp_path, name)
+    send_all, commands = sender()
+    assert send_all.main(["--until-done", "dr1"]) == 0
+    assert sorted(Path(command[2]).name for command in commands) == ["dr1.p001.jsonl.gz", "dr1.p002.jsonl.gz"]
+    send_all, commands = sender()
+    assert send_all.main(["dr2", "--until-done"]) == 0 and [Path(command[2]).name for command in commands] == ["dr2.jsonl.gz"]
+    send_all, commands = sender()
+    assert send_all.main(["--until-done"]) == 0 and [Path(command[2]).name for command in commands] == ["dr10.jsonl.gz"]

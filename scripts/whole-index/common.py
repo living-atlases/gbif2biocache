@@ -10,6 +10,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 TRIAL_PREFIX = "g2b-test-"
@@ -78,6 +79,24 @@ def noted_attempt(note: dict) -> int | None:
         return int(Path(note["tasks"][0][1]).name)
     except (KeyError, IndexError, TypeError, ValueError):
         return None
+
+
+def same_success(one: str | None, other: str | None) -> bool:
+    """Whether two times of an attempt's _SUCCESS are the same: when either is missing, they
+    are taken to be, and the attempt alone tells two exports apart."""
+    if not one or not other:
+        return True
+    return _instant(one) == _instant(other)
+
+
+def newer_success(one: str | None, than: str | None) -> bool:
+    """Whether `one` is a later _SUCCESS than `than`: GBIF wrote the same attempt again. False
+    when either is missing."""
+    return bool(one and than) and _instant(one) > _instant(than)
+
+
+def _instant(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
 def attempt_of(state: dict) -> int | None:

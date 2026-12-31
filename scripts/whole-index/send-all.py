@@ -9,18 +9,21 @@ pass writes the same ids again.
 
 It waits while the collection is not whole (a node down, a replica not active), sends a file
 again when a send fails (the same ids again do no harm) and notes each file sent, with the
-attempt of the export it comes from, in the folder of the run (`sent/<collection>/`): a second run
-sends what is left, and a file is sent again to another collection, or when it is of a newer
-attempt.
+attempt of the export it comes from and when GBIF wrote it (`successAt`), in the folder of the run
+(`sent/<collection>/`): a second run sends what is left, and a file is sent again to another
+collection, or when it is of a newer attempt or of the same one written again.
 
-    python send-all.py [--until-done]
+    python send-all.py [--until-done] [dr123 …]
 
-Without `--until-done` it goes on waiting for new files until it is told to stop. It exits with 1
-when the collection does not exist, or when a file could not be sent.
+Given uids, it sends only the files of those data resources (their parts too) and leaves the rest
+of the folder of the run alone; without, every file converted. Without `--until-done` it goes on
+waiting for new files until it is told to stop. It exits with 1 when the collection does not
+exist, or when a file could not be sent.
 """
 
 from __future__ import annotations
 
+import argparse
 import itertools
 import json
 import os
@@ -39,10 +42,11 @@ STREAMS = int(os.environ.get("STREAMS", "4"))  # files sent at a time
 CLUSTERS = os.environ.get("CLUSTERS", "")  # the file `cluster` wrote, when the duplicates go in
 TRIES = 6
 G = common.work()
-taken: set[tuple[str, int | None]] = set()  # (file, attempt) being sent, or given up on
-tries: dict[tuple[str, int | None], int] = {}
+Version = tuple[str, "int | None", "str | None"]  # a file or a data resource, its attempt and the attempt's successAt
+taken: set[Version] = set()  # files being sent, or given up on
+tries: dict[Version, int] = {}
 failed: set[str] = set()  # files given up on: for the exit code
-cleared: set[tuple[str, int | None]] = set()  # (data resource, attempt) whose old documents were deleted
+cleared: set[Version] = set()  # data resources whose old documents were deleted
 locks: dict[str, threading.Lock] = {}
 locking = threading.Lock()
 missing = threading.Event()  # the collection does not exist
@@ -116,13 +120,19 @@ def converted(state_file: Path) -> bool:
     return ready(state_file) is not None
 
 
-def sent_already(sent: Path, name: str, attempt: int | None) -> bool:
-    """True when the file was sent to this collection, well, from the same attempt."""
+def sent_already(sent: Path, name: str, attempt: int | None, success_at: str | None = None) -> bool:
+    """True when the file was sent to this collection, well, from the same export: the same
+    attempt, written by GBIF at the same time (when both say it)."""
     try:
         mark = json.loads((sent / f"{name}.json").read_text())
     except (OSError, ValueError):
         return False
-    return bool(mark.get("ok")) and mark.get("attempt") == attempt
+    return bool(mark.get("ok")) and mark.get("attempt") == attempt and common.same_success(mark.get("successAt"), success_at)
+
+
+def wanted(name: str, drs: set[str]) -> bool:
+    """Whether a file is of one of the data resources asked: `dr1` and `dr1.p002`, not `dr10`."""
+    return not drs or name.split(".")[0] in drs
 
 
 def lock_of(dr: str) -> threading.Lock:
@@ -130,33 +140,34 @@ def lock_of(dr: str) -> threading.Lock:
         return locks.setdefault(dr, threading.Lock())
 
 
-def clear(dr: str, attempt: int | None, solr: str, sent: Path) -> None:
+def clear(dr: str, attempt: int | None, solr: str, sent: Path, success_at: str | None = None) -> None:
     """Delete the documents the collection has of a data resource, once, before the first of its
-    files is sent: not again in this run, nor when a file of it of this attempt was sent before
+    files is sent: not again in this run, nor when a file of it of this export was sent before
     (a second run goes on, it does not start again). The other files of the resource wait here
     until the delete is done. Raises SolrError when it fails."""
     with lock_of(dr):
-        if (dr, attempt) in cleared:
+        if (dr, attempt, success_at) in cleared:
             return
         parts = [*sent.glob(f"{dr}.json"), *sent.glob(f"{dr}.p[0-9]*.json")]  # never those of dr10
-        if not any(sent_already(sent, mark.stem, attempt) for mark in parts):
+        if not any(sent_already(sent, mark.stem, attempt, success_at) for mark in parts):
             Solr(solr).delete_data_resource(dr)
             print(time.strftime("%T"), f"{dr}: its documents in the collection deleted, to be sent again", flush=True)
-        cleared.add((dr, attempt))
+        cleared.add((dr, attempt, success_at))
 
 
-def send(name: str, attempt: int | None, nodes: list[str], collection: str, sent: Path) -> None:
-    key = (name, attempt)
+def send(name: str, attempt: int | None, nodes: list[str], collection: str, sent: Path, success_at: str | None = None) -> None:
+    key = (name, attempt, success_at)
     wait_whole(nodes, collection)
     state = ready(G / "state" / f"{name}.json")
-    if halted() or state is None or state.get("attempt") != attempt:  # stopped, or a newer attempt came
+    # stopped, or convert-all dropped it for a newer export
+    if halted() or state is None or state.get("attempt") != attempt or state.get("successAt") != success_at:
         taken.discard(key)
         return
     t0 = time.time()
     solr = f"{nodes[next(turns) % len(nodes)]}/{collection}"  # a node each, in turn
     try:
         if not CLUSTERS:
-            clear(name.split(".")[0], attempt, solr, sent)
+            clear(name.split(".")[0], attempt, solr, sent, success_at)
     except SolrError as error:
         done, text, found = None, f"not sent: the delete before it failed: {error}", None
     else:
@@ -167,7 +178,7 @@ def send(name: str, attempt: int | None, nodes: list[str], collection: str, sent
         text = (done.stdout + done.stderr).strip()
         found = common.re_sent(text)
     tries[key] = tries.get(key, 0) + 1
-    result = {"dr": name, "attempt": attempt, "ok": done is not None and done.returncode == 0 and found is not None, "documents": found,
+    result = {"dr": name, "attempt": attempt, "successAt": success_at, "ok": done is not None and done.returncode == 0 and found is not None, "documents": found,
               "send_s": round(time.time() - t0, 1), "at": time.strftime("%F %T"), "tries": tries[key]}  # fmt: skip
     if not result["ok"]:
         result["tail"] = text[-500:]
@@ -182,6 +193,11 @@ def send(name: str, attempt: int | None, nodes: list[str], collection: str, sent
 
 
 def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--until-done", action="store_true", help="stop once nothing is left to send and convert-all.py no longer runs")
+    parser.add_argument("drs", nargs="*", help="send only the files of these data resources")
+    args = parser.parse_args(argv)
+    drs = set(args.drs)
     nodes, collection = common.solr_nodes(), common.trial_collection()
     if exists(nodes, collection) is False:
         print(time.strftime("%T"), no_collection(collection), file=sys.stderr, flush=True)
@@ -194,13 +210,13 @@ def main(argv: list[str]) -> int:
         while not halted():
             found = []
             for state_file in state.glob("*.json"):
-                converted_well = ready(state_file)
-                key = (state_file.stem, converted_well.get("attempt")) if converted_well else None
+                converted_well = ready(state_file) if wanted(state_file.stem, drs) else None
+                key = (state_file.stem, converted_well["attempt"], converted_well.get("successAt")) if converted_well else None
                 if key and key not in taken and not sent_already(sent, *key):
                     found.append(key)
             for key in found:
                 taken.add(key)
-                pending[pool.submit(send, *key, nodes, collection, sent)] = key[0]
+                pending[pool.submit(send, key[0], key[1], nodes, collection, sent, key[2])] = key[0]
             for future in [f for f in pending if f.done()]:
                 name = pending.pop(future)
                 if future.exception():  # it stays taken: not tried again in this run
@@ -208,7 +224,7 @@ def main(argv: list[str]) -> int:
                     print(time.strftime("%T"), name, "broke:", repr(future.exception())[:300], flush=True)
             # a file being sent may still fail and come back: not idle while any is
             idle = 0 if (found or pending or common.converting()) else idle + 1
-            if idle > 3 and "--until-done" in argv:
+            if idle > 3 and args.until_done:
                 break
             time.sleep(20)
     if missing.is_set():

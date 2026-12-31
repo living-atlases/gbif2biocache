@@ -7,7 +7,8 @@ a second.
 Nothing is sent to Solr here; send-all.py does that. What is done is noted per part in the
 folder of the run (`state/`), with the attempt of the export it comes from, so a second run goes
 on where the first stopped. When the list has a newer attempt of a resource than the one done,
-what was done of it is dropped and it is downloaded and converted again.
+or the same attempt that GBIF wrote again since (a later `successAt`), what was done of it is
+dropped and it is downloaded and converted again.
 
 It exits with 1 when a resource could not be prepared or converted, after converting the others.
 
@@ -152,17 +153,26 @@ def forget(dr: str) -> None:
 
 
 def forget_outdated(row: dict) -> bool:
-    """When what was done of a resource is of another attempt than the list's, forget it.
-    True when it did."""
+    """When what was done of a resource is of another export than the list's, forget it: of
+    another attempt, or of the same attempt that GBIF wrote again since (the list's `successAt`
+    is later than the note's; without either, the attempt alone counts). True when it did."""
     note = G / "prep" / f"{row['dr']}.json"
     try:
-        attempt = common.noted_attempt(json.loads(note.read_text()))
+        noted = json.loads(note.read_text())
+        attempt, success = common.noted_attempt(noted), noted.get("successAt")
     except FileNotFoundError:
         return False
     except ValueError:  # a note half written: done again
-        attempt = None
+        attempt, success = None, None
     if attempt == int(row["attempt"]):
-        return False
+        if not common.newer_success(row.get("successAt"), success):
+            return False
+        print(time.strftime("%T"), row["dr"], f"attempt {attempt} was written again by GBIF at {row['successAt']}, it was done from "
+              f"the one of {success}: done again", flush=True)  # fmt: skip
+        forget(row["dr"])
+        # the same folder of the export: its files may have changed, or gone
+        shutil.rmtree(G / "exports" / row["key"] / str(attempt), ignore_errors=True)
+        return True
     print(time.strftime("%T"), row["dr"], f"was done from attempt {attempt}, the list has {row['attempt']}: done again", flush=True)
     forget(row["dr"])
     return True
@@ -207,22 +217,24 @@ def prepare(row: dict) -> list[tuple[str, str, str]]:
     if len(parts) > 1 and stray.exists():
         stray.unlink()
     note.write_text(json.dumps({
-        "dr": dr, "attempt": int(row["attempt"]), "records_live": row["records"], "bytes": size, "files": len(files), "parts": len(parts), "ids": kept, **counts,
+        "dr": dr, "attempt": int(row["attempt"]), "successAt": row.get("successAt"), "records_live": row["records"], "bytes": size, "files": len(files), "parts": len(parts), "ids": kept, **counts,
         "download_s": round(t1 - t0, 1), "ids_s": round(time.time() - t1, 1), "tasks": tasks,
     }))  # fmt: skip
     return tasks
 
 
-def convert(name: str, folder: str, ids_file: str, options: list[str], attempt: int | None = None) -> None:
+def convert(
+    name: str, folder: str, ids_file: str, options: list[str], attempt: int | None = None, success_at: str | None = None,
+) -> None:  # fmt: skip
     dr = name.split(".")[0]
     attempt = int(Path(folder).name) if attempt is None else int(attempt)  # the folder is named after it
     state_file = G / "state" / f"{name}.json"
     if state_file.exists():
         done = json.loads(state_file.read_text())
         # a state written before it said its attempt is of its note's, which prepare() checked
-        if done.get("ok") and done.get("attempt", attempt) == attempt:
+        if done.get("ok") and done.get("attempt", attempt) == attempt and common.same_success(done.get("successAt"), success_at):
             return
-    state = {"name": name, "dr": dr, "attempt": attempt}
+    state = {"name": name, "dr": dr, "attempt": attempt, "successAt": success_at}
     try:
         log = G / "logs" / f"convert-{name}.log"
         unfinished = G / "docs" / f".tmp-{name}.jsonl.gz"
@@ -288,13 +300,13 @@ def main(argv: list[str]) -> int:
             tasks = prepare(row)
         except Exception as error:  # noqa: BLE001
             failed.add(row["dr"])
-            state = {"name": row["dr"], "dr": row["dr"], "attempt": int(row["attempt"]), "ok": False,
+            state = {"name": row["dr"], "dr": row["dr"], "attempt": int(row["attempt"]), "successAt": row.get("successAt"), "ok": False,
                      "error": f"prepare: {type(error).__name__}: {error}"[:600]}  # fmt: skip
             (G / "state" / f"{row['dr']}.json").write_text(json.dumps(state))
             print(time.strftime("%T"), row["dr"], "not prepared:", str(error)[:300], flush=True)
             return
         for task in tasks:
-            converters.submit(convert, *task, options, row["attempt"])
+            converters.submit(convert, *task, options, row["attempt"], row.get("successAt"))
 
     pid_file = common.converting_file()
     pid_file.write_text(f"{os.getpid()}\n")

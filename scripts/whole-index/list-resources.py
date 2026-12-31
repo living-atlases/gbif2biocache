@@ -1,6 +1,7 @@
 """List the data resources of a portal that have an export in GBIF's bucket: the list
 convert-all.py takes. Per resource: its uid, the key of its dataset in GBIF, the latest attempt
-of the export that finished, the records the portal has of it today and the bytes of the export.
+of the export that finished, the records the portal has of it today, the bytes of the export
+and when GBIF wrote that attempt's _SUCCESS (`successAt`).
 It only reads: the collectory, one facet query of biocache-service and the listings of the bucket,
 and, with --collection, one facet query of a Solr collection.
 
@@ -232,8 +233,8 @@ def main(argv: list[str] | None = None) -> int:
         listings = list(pool.map(lambda pair: listing(args.bucket, pair[1]), keyed))
     exports = [latest_export(files) for files in listings]
 
-    rows = [{"dr": uid, "key": key, "attempt": export[0], "records": counts[uid], "bytes": export[1]}
-            for (uid, key), export in zip(keyed, exports) if export]  # fmt: skip
+    rows = [{"dr": uid, "key": key, "attempt": export[0], "records": counts[uid], "bytes": export[1], "successAt": success_at(files, export[0])}
+            for (uid, key), files, export in zip(keyed, listings, exports) if export]  # fmt: skip
     rows.sort(key=lambda row: -row["records"])
     with open(args.out, "w", encoding="utf-8") as out:
         json.dump(rows, out, indent=1)
