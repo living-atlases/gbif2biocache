@@ -101,31 +101,229 @@ def test_records_moved_between_the_values_of_a_field(script):
     assert facets.moved({"a": 5}, {"a": 4})[1] == 1
 
 
-def test_send_gives_each_file_to_a_node_in_turn_and_notes_it(script, monkeypatch, tmp_path):
-    send_all = script("send-all")
-    commands = []
+class FakeSolr:
+    """The deletes send-all.py asks of a collection, instead of Solr."""
 
-    def run(command, **_):
-        commands.append(command)
-        ok = "bad" not in command[2]
-        return types.SimpleNamespace(returncode=0 if ok else 1, stdout="sent 7 documents" if ok else "", stderr="" if ok else "Solr refused")
+    deleted: list[tuple[str, str]] = []
+    fail = False
 
-    monkeypatch.setattr(send_all.subprocess, "run", run)
-    monkeypatch.setattr(send_all, "wait_whole", lambda nodes, collection: None)
-    monkeypatch.setattr(send_all.time, "sleep", lambda seconds: None)
-    nodes, sent = ["http://solr-1:8983/solr", "http://solr-2:8983/solr"], tmp_path / "sent"
-    sent.mkdir()
+    def __init__(self, url):
+        self.url = url
+
+    def delete_data_resource(self, uid):
+        if FakeSolr.fail:
+            raise FakeSolr.error(f"cannot reach Solr at {self.url}")
+        FakeSolr.deleted.append((self.url, uid))
+
+
+def state(folder: Path, name: str, attempt=2, ok=True) -> None:
+    (folder / "state").mkdir(parents=True, exist_ok=True)
+    (folder / "state" / f"{name}.json").write_text(json.dumps({"name": name, "dr": name.split(".")[0], "attempt": attempt, "ok": ok}))
+
+
+def mark(sent: Path, name: str, attempt=2, ok=True) -> None:
+    sent.mkdir(parents=True, exist_ok=True)
+    (sent / f"{name}.json").write_text(json.dumps({"dr": name, "attempt": attempt, "ok": ok, "documents": 7}))
+
+
+@pytest.fixture
+def sender(script, monkeypatch):
+    """send-all.py with Solr, `gbif2biocache send` and the waits faked: the commands it ran."""
+
+    def load(fails=()):
+        send_all = script("send-all")
+        commands = []
+
+        def run(command, **_):
+            commands.append(command)
+            ok = not any(name in command[2] for name in fails)
+            return types.SimpleNamespace(returncode=0 if ok else 1, stdout="sent 7 documents" if ok else "", stderr="" if ok else "Solr refused")
+
+        FakeSolr.deleted, FakeSolr.fail, FakeSolr.error = [], False, send_all.SolrError
+        monkeypatch.setattr(send_all.subprocess, "run", run)
+        monkeypatch.setattr(send_all, "Solr", FakeSolr)
+        monkeypatch.setattr(send_all, "wait_whole", lambda nodes, collection: None)
+        monkeypatch.setattr(send_all, "exists", lambda nodes, collection: True)
+        monkeypatch.setattr(send_all.time, "sleep", lambda seconds: None)
+        return send_all, commands
+
+    return load
+
+
+NODES = ["http://solr-1:8983/solr", "http://solr-2:8983/solr"]
+
+
+def test_send_gives_each_file_to_a_node_in_turn_and_notes_it(sender, tmp_path):
+    send_all, commands = sender(fails=("bad",))
+    sent = tmp_path / "sent" / "g2b-test-x"
+    sent.mkdir(parents=True)
     for name in ("dr1", "dr2", "bad"):
-        send_all.taken.add(name)
-        send_all.send(name, nodes, "g2b-test-x", sent)
+        state(tmp_path, name)
+        send_all.taken.add((name, 2))
+        send_all.send(name, 2, NODES, "g2b-test-x", sent)
 
     assert [command[4] for command in commands] == [f"http://solr-{n}:8983/solr/g2b-test-x" for n in (1, 2, 1)]
     assert commands[0][:3] == ["gbif2biocache", "send", str(tmp_path / "docs" / "dr1.jsonl.gz")]
     assert commands[0][5:] == ["--allow-remote", "--replace", "none", "--no-commit"]
     assert json.loads((sent / "dr1.json").read_text()) | {"send_s": 0, "at": ""} == {
-        "dr": "dr1", "ok": True, "documents": 7, "send_s": 0, "at": "", "tries": 1}  # fmt: skip
-    assert not (sent / "bad.json").exists() and "bad" not in send_all.taken  # left to be sent again
-    assert send_all.taken == {"dr1", "dr2"}
+        "dr": "dr1", "attempt": 2, "ok": True, "documents": 7, "send_s": 0, "at": "", "tries": 1}  # fmt: skip
+    assert not (sent / "bad.json").exists() and ("bad", 2) not in send_all.taken  # left to be sent again
+    assert send_all.taken == {("dr1", 2), ("dr2", 2)}
+    # the documents of each resource were deleted first, once, on the node its file went to
+    assert FakeSolr.deleted == [(f"http://solr-{n}:8983/solr/g2b-test-x", dr) for n, dr in ((1, "dr1"), (2, "dr2"), (1, "bad"))]
+    send_all.taken.discard(("bad", 2))
+    send_all.send("bad", 2, NODES, "g2b-test-x", sent)
+    assert len(FakeSolr.deleted) == 3  # not again for its second try
+
+
+def test_a_file_of_a_newer_attempt_or_dropped_is_not_sent(sender, tmp_path):
+    send_all, commands = sender()
+    sent = tmp_path / "sent" / "g2b-test-x"
+    state(tmp_path, "dr1", attempt=3)  # convert-all did it again from a newer attempt
+    send_all.taken.add(("dr1", 2))
+    send_all.send("dr1", 2, NODES, "g2b-test-x", sent)
+    send_all.taken.add(("dr2", 2))
+    send_all.send("dr2", 2, NODES, "g2b-test-x", sent)  # its state was dropped
+    assert commands == [] and FakeSolr.deleted == [] and send_all.taken == set() and send_all.failed == set()
+
+
+def test_the_parts_of_a_resource_wait_for_its_delete(sender, tmp_path, monkeypatch):
+    import threading
+
+    send_all, commands = sender()
+    sent = tmp_path / "sent" / "g2b-test-x"
+    sent.mkdir(parents=True)
+    deleting, release = threading.Event(), threading.Event()
+
+    class SlowSolr(FakeSolr):
+        def delete_data_resource(self, uid):
+            deleting.set()
+            release.wait(10)
+            super().delete_data_resource(uid)
+
+    monkeypatch.setattr(send_all, "Solr", SlowSolr)
+    for name in ("dr1.p001", "dr1.p002"):
+        state(tmp_path, name)
+    first = threading.Thread(target=send_all.send, args=("dr1.p001", 2, NODES, "g2b-test-x", sent))
+    first.start()
+    assert deleting.wait(10)
+    second = threading.Thread(target=send_all.send, args=("dr1.p002", 2, NODES, "g2b-test-x", sent))
+    second.start()
+    second.join(0.3)
+    assert second.is_alive() and commands == []  # nothing of dr1 is sent while its delete runs
+    release.set()
+    first.join(10)
+    second.join(10)
+    assert len(commands) == 2 and [uid for _, uid in FakeSolr.deleted] == ["dr1"]
+
+
+def test_a_second_run_goes_on_without_deleting_again(sender, tmp_path):
+    send_all, commands = sender()
+    sent = tmp_path / "sent" / "g2b-test-x"
+    mark(sent, "dr1.p001")  # sent by an earlier run, of this attempt
+    mark(sent, "dr10")  # another resource: not one of dr1's
+    state(tmp_path, "dr1.p002")
+    send_all.send("dr1.p002", 2, NODES, "g2b-test-x", sent)
+    assert len(commands) == 1 and FakeSolr.deleted == []
+
+    send_all, commands = sender()
+    (sent / "dr1.p002.json").unlink()  # the one just sent
+    mark(sent, "dr1.p001", attempt=1)  # of an older attempt: the resource starts again
+    send_all.send("dr1.p002", 2, NODES, "g2b-test-x", sent)
+    assert len(commands) == 1 and [uid for _, uid in FakeSolr.deleted] == ["dr1"]
+
+    send_all, commands = sender()
+    (sent / "dr1.p002.json").unlink()
+    mark(sent, "dr1.p001", ok=False)  # it failed: does not count
+    send_all.send("dr1.p002", 2, NODES, "g2b-test-x", sent)
+    assert [uid for _, uid in FakeSolr.deleted] == ["dr1"]
+
+
+def test_a_failed_delete_sends_nothing_of_the_resource(sender, tmp_path):
+    send_all, commands = sender()
+    sent = tmp_path / "sent" / "g2b-test-x"
+    sent.mkdir(parents=True)
+    state(tmp_path, "dr1")
+    FakeSolr.fail = True
+    send_all.send("dr1", 2, NODES, "g2b-test-x", sent)
+    assert commands == [] and send_all.tries == {("dr1", 2): 1} and not (sent / "dr1.json").exists()
+    FakeSolr.fail = False
+    send_all.send("dr1", 2, NODES, "g2b-test-x", sent)
+    assert len(commands) == 1 and [uid for _, uid in FakeSolr.deleted] == ["dr1"]
+
+
+def test_with_clusters_nothing_is_deleted(sender, tmp_path):
+    send_all, commands = sender()
+    send_all.CLUSTERS = str(tmp_path / "clusters.sqlite")
+    sent = tmp_path / "sent-clusters" / "g2b-test-x"
+    sent.mkdir(parents=True)
+    state(tmp_path, "dr1")
+    send_all.send("dr1", 2, NODES, "g2b-test-x", sent)
+    assert commands[0][-2:] == ["--clusters", str(tmp_path / "clusters.sqlite")] and FakeSolr.deleted == []
+
+
+def test_a_load_into_another_collection_or_of_a_newer_attempt_sends_again(sender, tmp_path, monkeypatch):
+    monkeypatch.setenv("SOLR_NODES", ",".join(NODES))
+    state(tmp_path, "dr1")
+    mark(tmp_path / "sent" / "g2b-test-a", "dr1")
+    mark(tmp_path / "sent", "dr1")  # the flat folder of before: not read
+    monkeypatch.setenv("COLLECTION", "g2b-test-a")
+    send_all, commands = sender()
+    assert send_all.main(["--until-done"]) == 0 and commands == []  # sent there already
+
+    monkeypatch.setenv("COLLECTION", "g2b-test-b")
+    send_all, commands = sender()
+    assert send_all.main(["--until-done"]) == 0 and len(commands) == 1
+    assert json.loads((tmp_path / "sent" / "g2b-test-b" / "dr1.json").read_text())["attempt"] == 2
+
+    state(tmp_path, "dr1", attempt=3)
+    monkeypatch.setenv("COLLECTION", "g2b-test-a")
+    send_all, commands = sender()
+    assert send_all.main(["--until-done"]) == 0 and len(commands) == 1 and [uid for _, uid in FakeSolr.deleted] == ["dr1"]
+
+
+def test_send_all_fails_when_a_file_cannot_be_sent(sender, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SOLR_NODES", ",".join(NODES))
+    monkeypatch.setenv("COLLECTION", "g2b-test-a")
+    state(tmp_path, "dr1")
+    state(tmp_path, "dr2")
+    send_all, commands = sender(fails=("dr2",))
+    assert send_all.main(["--until-done"]) == 1
+    assert len(commands) == 1 + send_all.TRIES  # dr2 tried again until it gave up
+    assert json.loads((tmp_path / "sent" / "g2b-test-a" / "dr2.json").read_text())["ok"] is False
+    assert "1 files not sent: dr2" in capsys.readouterr().out
+
+
+def test_a_collection_that_does_not_exist_stops_send_all(script, sender, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SOLR_NODES", ",".join(NODES))
+    monkeypatch.setenv("COLLECTION", "g2b-test-none")
+    state(tmp_path, "dr1")
+    send_all, commands = sender()
+    monkeypatch.setattr(send_all, "exists", lambda nodes, collection: False)
+    assert send_all.main(["--until-done"]) == 1 and commands == []
+    assert "the collection g2b-test-none does not exist: create it with the portal's configset first" in capsys.readouterr().err
+
+    # asked of the nodes: the first that answers says; none answering is not knowing
+    send_all = script("send-all")
+    answers = {"http://solr-1:8983/solr": OSError("refused"), "http://solr-2:8983/solr": {"collections": ["g2b-test-a"]}}
+
+    def get_json(url, data=None, timeout=120):
+        answer = answers[url.split("/admin/")[0]]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(send_all.common, "get_json", get_json)
+    assert send_all.exists(NODES, "g2b-test-a") is True and send_all.exists(NODES, "g2b-test-none") is False
+    answers["http://solr-2:8983/solr"] = OSError("refused")
+    assert send_all.exists(NODES, "g2b-test-a") is None
+
+    # waiting for it to be whole ends when it does not exist
+    monkeypatch.setattr(send_all, "whole", lambda nodes, collection: False)
+    monkeypatch.setattr(send_all, "exists", lambda nodes, collection: False)
+    monkeypatch.setattr(send_all.time, "sleep", lambda seconds: pytest.fail("waited"))
+    send_all.wait_whole(NODES, "g2b-test-none")
+    assert send_all.missing.is_set() and send_all.halted()
 
 
 def test_a_download_notes_its_attempt_and_success(script, monkeypatch, tmp_path):
@@ -290,6 +488,7 @@ def test_the_list_for_convert_all_does_not_change(script, monkeypatch, tmp_path)
     assert (tmp_path / "b.json").read_text() == OUT
     status = json.loads((tmp_path / "s.json").read_text())
     assert status["collection"] == "http://solr-1:8983/solr/g2b-test-x" and status["comparedBy"] == "date"  # an empty collection
+    assert status["collectionExists"] is True
     assert [(row["dr"], row["name"], row["status"]) for row in status["resources"]] == [
         ("dr1", "Resource 1", "available"), ("dr2", "Resource 2", "missing"), ("dr3", "Resource 3", "noKey"), ("dr4", None, "noKey")]  # fmt: skip
     assert status["resources"][0]["successAt"] == "2026-12-04T09:41:12.000Z" and status["resources"][1]["key"] == KEY_2
@@ -334,3 +533,160 @@ def test_send_all_knows_convert_all_runs_by_its_pid_file(script, tmp_path):
     assert common.converting()
     common.converting_file().write_text("999999999\n")  # no such process
     assert not common.converting()
+
+
+def done_before(work: Path, dr: str, attempt: int, parts: int, collection: str = "g2b-test-a") -> None:
+    """What convert-all.py and send-all.py leave of a resource converted in parts and sent."""
+    names = [f"{dr}.p{n:03d}" for n in range(1, parts + 1)]
+    tasks = [[name, str(work / "parts" / name / "k" / str(attempt)), str(work / "ids" / f"{dr}.sqlite")] for name in names]
+    for folder in ("prep", "docs", "ids"):
+        (work / folder).mkdir(parents=True, exist_ok=True)
+    (work / "prep" / f"{dr}.json").write_text(json.dumps({"dr": dr, "attempt": attempt, "tasks": tasks}))
+    (work / "ids" / f"{dr}.sqlite").write_text("")
+    for name in names:
+        state(work, name, attempt)
+        (work / "docs" / f"{name}.jsonl.gz").write_text("")
+        (work / "parts" / name / "k" / str(attempt)).mkdir(parents=True)
+        mark(work / "sent" / collection, name, attempt)
+        mark(work / "sent-clusters" / collection, name, attempt)
+
+
+def test_a_newer_attempt_drops_what_was_done_of_the_resource(script, monkeypatch, tmp_path):
+    convert_all = script("convert-all")
+    done_before(tmp_path, "dr1", 2, parts=3)
+    done_before(tmp_path, "dr10", 2, parts=2)
+    (tmp_path / "docs" / ".tmp-dr1.p002.jsonl.gz").write_text("")
+    before = sorted(str(path) for path in tmp_path.rglob("*"))
+
+    # the same attempt: what was done is kept, and its tasks given again
+    tasks = convert_all.prepare({"dr": "dr1", "key": "k", "attempt": 2, "records": 500_000})
+    assert [name for name, _, _ in tasks] == ["dr1.p001", "dr1.p002", "dr1.p003"]
+    assert sorted(str(path) for path in tmp_path.rglob("*")) == before
+
+    # a newer one: downloaded and prepared again, now in one part
+    export = tmp_path / "exports" / "k" / "3"
+
+    def download(key, attempt):
+        (export / "Occurrence").mkdir(parents=True, exist_ok=True)
+        (export / "Occurrence" / "a.parquet").write_bytes(b"abc")
+        return export, 3
+
+    monkeypatch.setattr(convert_all, "download", download)
+    monkeypatch.setattr(convert_all, "read_ids", lambda dr: (iter([("u1", "id1")]), {"ids_removed": 0}))
+    tasks = convert_all.prepare({"dr": "dr1", "key": "k", "attempt": 3, "records": 10})
+    assert tasks == [("dr1", str(export), str(tmp_path / "ids" / "dr1.tsv"))]
+    assert json.loads((tmp_path / "prep" / "dr1.json").read_text())["attempt"] == 3
+    left = {str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*") if path.is_file()}
+    assert not [path for path in left if "dr1." in path and not path.startswith(("prep/dr1.json", "ids/dr1.tsv", "exports/"))]
+    assert {f"state/dr10.p00{n}.json" for n in (1, 2)} | {f"sent/g2b-test-a/dr10.p00{n}.json" for n in (1, 2)} <= left  # not dr10's
+    assert "ids/dr10.sqlite" in left and (tmp_path / "parts" / "dr10.p001").is_dir()
+
+
+def test_a_note_of_before_says_its_attempt_by_its_folder(script, tmp_path):
+    convert_all = script("convert-all")
+    assert convert_all.noted_attempt({"attempt": 4, "tasks": []}) == 4
+    assert convert_all.noted_attempt({"tasks": [["dr1", str(tmp_path / "exports" / "k" / "2"), "ids"]]}) == 2
+    assert convert_all.noted_attempt({"tasks": [["dr1.p001", str(tmp_path / "parts" / "dr1.p001" / "k" / "7"), "ids"]]}) == 7
+    assert convert_all.noted_attempt({}) is None
+    (tmp_path / "prep").mkdir()
+    (tmp_path / "prep" / "dr1.json").write_text(json.dumps({"tasks": [["dr1", str(tmp_path / "exports" / "k" / "2"), "ids"]]}))
+    assert not convert_all.forget_outdated({"dr": "dr1", "attempt": 2})
+    assert convert_all.forget_outdated({"dr": "dr1", "attempt": 3}) and not (tmp_path / "prep" / "dr1.json").exists()
+
+
+def fake_conversion(convert_all, monkeypatch, code: int, output: str = ""):
+    """`gbif2biocache convert` faked: the commands it was started with."""
+    started = []
+
+    def popen(command, stdout, stderr):
+        started.append(command)
+        stdout.write(output)
+        stdout.flush()
+        return types.SimpleNamespace(wait=lambda: code)
+
+    monkeypatch.setattr(convert_all.subprocess, "Popen", popen)
+    monkeypatch.setattr(convert_all, "free_gb", lambda: 100.0)
+    monkeypatch.setattr(convert_all.time, "sleep", lambda seconds: None)
+    return started
+
+
+def test_a_conversion_is_done_again_only_when_of_another_attempt(script, monkeypatch, tmp_path):
+    convert_all = script("convert-all")
+    for name in ("state", "docs", "logs"):
+        (tmp_path / name).mkdir()
+    started = fake_conversion(convert_all, monkeypatch, 0, "TIME 3.0 s 2048 KB\n7 documents\n")
+    folder = str(tmp_path / "exports" / "k" / "2")
+    (tmp_path / "docs" / ".tmp-dr1.jsonl.gz").write_text("")
+    convert_all.convert("dr1", folder, "ids", [])
+    converted = json.loads((tmp_path / "state" / "dr1.json").read_text())
+    assert converted["ok"] and converted["attempt"] == 2 and converted["documents"] == 7 and len(started) == 1
+    convert_all.convert("dr1", folder, "ids", [], 2)  # done already
+    assert len(started) == 1
+    state(tmp_path, "dr1", attempt=None)
+    data = json.loads((tmp_path / "state" / "dr1.json").read_text())
+    del data["attempt"]  # a state of before: of its note's attempt
+    (tmp_path / "state" / "dr1.json").write_text(json.dumps(data))
+    convert_all.convert("dr1", folder, "ids", [], 2)
+    assert len(started) == 1 and convert_all.failed == set()
+    state(tmp_path, "dr1", attempt=1)
+    (tmp_path / "docs" / ".tmp-dr1.jsonl.gz").write_text("")
+    convert_all.convert("dr1", folder, "ids", [], 2)
+    assert len(started) == 2 and json.loads((tmp_path / "state" / "dr1.json").read_text())["attempt"] == 2
+
+
+def test_convert_all_fails_when_a_resource_fails(script, monkeypatch, tmp_path, capsys):
+    convert_all = script("convert-all")
+    monkeypatch.setenv("OPTS", "--collectory https://c/ws")
+    monkeypatch.setenv("IDS_SOURCE", "hdfs://n/{dr}")
+    rows = [{"dr": dr, "key": "k", "attempt": 2, "records": n} for dr, n in (("dr1", 30), ("dr2", 20), ("dr3", 10))]
+    (tmp_path / "resources.json").write_text(json.dumps(rows))
+    folder = str(tmp_path / "exports" / "k" / "2")
+
+    def prepare(row):
+        if row["dr"] == "dr2":
+            raise RuntimeError("identifier files not read")
+        return [(row["dr"], folder, "ids")]
+
+    monkeypatch.setattr(convert_all, "prepare", prepare)
+    fake_conversion(convert_all, monkeypatch, 1, "Traceback: names service down\n")
+    state(tmp_path, "dr1")  # converted before: not converted again, not a failure
+    assert convert_all.main([str(tmp_path / "resources.json")]) == 1
+    assert convert_all.failed == {"dr2", "dr3"}
+    assert json.loads((tmp_path / "state" / "dr2.json").read_text()) | {"error": ""} == {
+        "name": "dr2", "dr": "dr2", "attempt": 2, "ok": False, "error": ""}  # fmt: skip
+    assert json.loads((tmp_path / "state" / "dr3.json").read_text())["ok"] is False
+    assert "2 resources failed: dr2 dr3" in capsys.readouterr().out
+    assert not convert_all.common.converting_file().exists()
+
+    convert_all = script("convert-all")
+    monkeypatch.setattr(convert_all, "prepare", lambda row: [(row["dr"], folder, "ids")])
+    fake_conversion(convert_all, monkeypatch, 0, "7 documents\n")
+    (tmp_path / "docs" / ".tmp-dr2.jsonl.gz").write_text("")
+    (tmp_path / "docs" / ".tmp-dr3.jsonl.gz").write_text("")
+    assert convert_all.main([str(tmp_path / "resources.json"), "dr2", "dr3"]) == 0
+
+
+def test_a_collection_that_does_not_exist_has_nothing_loaded(script, monkeypatch, tmp_path):
+    resources = script("list-resources")
+    asked, get = portal()
+
+    def missing(url, timeout=120, data=None):
+        if url.endswith("/select"):
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        return get(url, timeout, data)
+
+    monkeypatch.setattr(resources, "get", missing)
+    base = ["--collectory", "https://c/ws", "--biocache", "https://b", "--bucket", "https://bucket/", "--out", str(tmp_path / "a.json")]
+    args = [*base, "--status-out", str(tmp_path / "s.json"), "--collection", "http://solr-1:8983/solr/g2b-test-none"]
+    assert resources.main(args) == 0
+    status = json.loads((tmp_path / "s.json").read_text())
+    assert status["collection"] == "http://solr-1:8983/solr/g2b-test-none"
+    assert status["collectionExists"] is False and status["comparedBy"] is None
+    assert [(row["dr"], row["status"]) for row in status["resources"]] == [("dr1", "available"), ("dr2", "missing"), ("dr3", "noKey"), ("dr4", "noKey")]
+    with pytest.raises(resources.NoCollection):
+        resources.loaded_per_resource("http://solr-1:8983/solr/g2b-test-none")
+
+    # without a collection it is not known; with one that answers, it exists
+    monkeypatch.setattr(resources, "get", get)
+    assert resources.main([*base, "--status-out", str(tmp_path / "s.json")]) == 0
+    assert json.loads((tmp_path / "s.json").read_text())["collectionExists"] is None

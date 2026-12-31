@@ -5,7 +5,11 @@ is converted in parts, some of its Parquet files each: one process converts some
 a second.
 
 Nothing is sent to Solr here; send-all.py does that. What is done is noted per part in the
-folder of the run (`state/`), so a second run goes on where the first stopped.
+folder of the run (`state/`), with the attempt of the export it comes from, so a second run goes
+on where the first stopped. When the list has a newer attempt of a resource than the one done,
+what was done of it is dropped and it is downloaded and converted again.
+
+It exits with 1 when a resource could not be prepared or converted, after converting the others.
 
     python convert-all.py resources.json [dr123 …]
 """
@@ -39,6 +43,7 @@ MIN_FREE_GB = float(os.environ.get("MIN_FREE_GB", "7"))  # memory free to start 
 SETTLE = int(os.environ.get("SETTLE", "45"))  # seconds a conversion takes to reach its memory
 G = common.work()
 starting = threading.Lock()
+failed: set[str] = set()  # the resources of this run that failed: for the exit code
 
 
 def free_gb() -> float:
@@ -121,12 +126,67 @@ def groups(files: list[tuple[str, int]], records: int, split: int = SPLIT, part:
     return [names for _, names in weighed]
 
 
+def noted_attempt(note: dict) -> int | None:
+    """The attempt a note of prep/ is of. A note written before it said so is of the attempt its
+    folders are named after: exports/<key>/<attempt> or parts/<name>/<key>/<attempt>."""
+    if note.get("attempt") is not None:
+        return int(note["attempt"])
+    try:
+        return int(Path(note["tasks"][0][1]).name)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
+def mine(dr: str, folder: Path, suffix: str = "") -> list[Path]:
+    """The files of a resource in a folder: `dr1.json` and its parts `dr1.p001.json`, never
+    those of `dr10`."""
+    return [*folder.glob(f"{dr}{suffix}"), *folder.glob(f"{dr}.p[0-9]*{suffix}")]
+
+
+def forget(dr: str) -> None:
+    """Drop what was done of a resource: its note, states, documents, parts, ids and the marks
+    of having sent it, to any collection. The note first, so nothing reads half of it."""
+    (G / "prep" / f"{dr}.json").unlink(missing_ok=True)
+    for path in mine(dr, G / "state", ".json"):
+        path.unlink(missing_ok=True)
+    for path in [*mine(dr, G / "docs", ".jsonl.gz"), *mine(f".tmp-{dr}", G / "docs", ".jsonl.gz")]:
+        path.unlink(missing_ok=True)
+    for path in mine(dr, G / "parts"):
+        shutil.rmtree(path, ignore_errors=True)
+    for path in (G / "ids" / f"{dr}.tsv", G / "ids" / f"{dr}.sqlite"):
+        path.unlink(missing_ok=True)
+    for top in (G / "sent", G / "sent-clusters"):  # sent/<collection>/, and the flat one of before
+        for sent in [top, *(top.iterdir() if top.is_dir() else ())]:
+            if sent.is_dir():
+                for path in mine(dr, sent, ".json"):
+                    path.unlink(missing_ok=True)
+
+
+def forget_outdated(row: dict) -> bool:
+    """When what was done of a resource is of another attempt than the list's, forget it.
+    True when it did."""
+    note = G / "prep" / f"{row['dr']}.json"
+    try:
+        attempt = noted_attempt(json.loads(note.read_text()))
+    except FileNotFoundError:
+        return False
+    except ValueError:  # a note half written: done again
+        attempt = None
+    if attempt == int(row["attempt"]):
+        return False
+    print(time.strftime("%T"), row["dr"], f"was done from attempt {attempt}, the list has {row['attempt']}: done again", flush=True)
+    forget(row["dr"])
+    return True
+
+
 def prepare(row: dict) -> list[tuple[str, str, str]]:
-    """Download, ids and parts of one resource. Returns its conversions: (name, folder, ids file)."""
+    """Download, ids and parts of one resource. Returns its conversions: (name, folder, ids file).
+    What was done of an attempt that is not the list's is dropped first."""
     from gbif2biocache import ids as ids_module
 
     dr = row["dr"]
     note = G / "prep" / f"{dr}.json"
+    forget_outdated(row)
     if note.exists():
         return [tuple(task) for task in json.loads(note.read_text())["tasks"]]
     t0 = time.time()
@@ -154,19 +214,26 @@ def prepare(row: dict) -> list[tuple[str, str, str]]:
                 os.symlink(f, root / "Occurrence" / os.path.basename(f))
             shutil.copy(folder / fetch.NOTE, root / fetch.NOTE)
             tasks.append((name, str(root), str(ids_file)))
+    stray = G / "state" / f"{dr}.json"  # a failure of an earlier prepare: in parts, never written again
+    if len(parts) > 1 and stray.exists():
+        stray.unlink()
     note.write_text(json.dumps({
-        "dr": dr, "records_live": row["records"], "bytes": size, "files": len(files), "parts": len(parts), "ids": kept, **counts,
+        "dr": dr, "attempt": int(row["attempt"]), "records_live": row["records"], "bytes": size, "files": len(files), "parts": len(parts), "ids": kept, **counts,
         "download_s": round(t1 - t0, 1), "ids_s": round(time.time() - t1, 1), "tasks": tasks,
     }))  # fmt: skip
     return tasks
 
 
-def convert(name: str, folder: str, ids_file: str, options: list[str]) -> None:
+def convert(name: str, folder: str, ids_file: str, options: list[str], attempt: int | None = None) -> None:
     dr = name.split(".")[0]
+    attempt = int(Path(folder).name) if attempt is None else int(attempt)  # the folder is named after it
     state_file = G / "state" / f"{name}.json"
-    if state_file.exists() and json.loads(state_file.read_text()).get("ok"):
-        return
-    state = {"name": name, "dr": dr}
+    if state_file.exists():
+        done = json.loads(state_file.read_text())
+        # a state written before it said its attempt is of its note's, which prepare() checked
+        if done.get("ok") and done.get("attempt", attempt) == attempt:
+            return
+    state = {"name": name, "dr": dr, "attempt": attempt}
     try:
         log = G / "logs" / f"convert-{name}.log"
         unfinished = G / "docs" / f".tmp-{name}.jsonl.gz"
@@ -203,6 +270,8 @@ def convert(name: str, folder: str, ids_file: str, options: list[str]) -> None:
             state["tail"] = text[-600:]
     except Exception as error:  # noqa: BLE001 - one resource must not stop the others
         state.update(ok=False, error=f"{type(error).__name__}: {error}"[:600])
+    if not state.get("ok"):
+        failed.add(dr)
     whole = state_file.with_suffix(".tmp")
     whole.write_text(json.dumps(state))
     os.replace(whole, state_file)  # never seen half written
@@ -229,22 +298,29 @@ def main(argv: list[str]) -> int:
         try:
             tasks = prepare(row)
         except Exception as error:  # noqa: BLE001
-            failed = {"name": row["dr"], "dr": row["dr"], "ok": False, "error": f"prepare: {type(error).__name__}: {error}"[:600]}
-            (G / "state" / f"{row['dr']}.json").write_text(json.dumps(failed))
+            failed.add(row["dr"])
+            state = {"name": row["dr"], "dr": row["dr"], "attempt": int(row["attempt"]), "ok": False,
+                     "error": f"prepare: {type(error).__name__}: {error}"[:600]}  # fmt: skip
+            (G / "state" / f"{row['dr']}.json").write_text(json.dumps(state))
             print(time.strftime("%T"), row["dr"], "not prepared:", str(error)[:300], flush=True)
             return
         for task in tasks:
-            converters.submit(convert, *task, options)
+            converters.submit(convert, *task, options, row["attempt"])
 
     pid_file = common.converting_file()
     pid_file.write_text(f"{os.getpid()}\n")
     try:
+        for row in rows:  # before anything starts, so send-all.py sees no file of an older attempt
+            forget_outdated(row)
         with ThreadPoolExecutor(PREPARERS) as preparers:
             list(preparers.map(one, rows))
         converters.shutdown(wait=True)
     finally:
         pid_file.unlink(missing_ok=True)
     print(time.strftime("%T"), "convert-all finished", flush=True)
+    if failed:
+        print(time.strftime("%T"), f"{len(failed)} resources failed:", *sorted(failed), flush=True)
+        return 1
     return 0
 
 

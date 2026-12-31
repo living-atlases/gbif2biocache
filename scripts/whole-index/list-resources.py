@@ -10,7 +10,8 @@ and, with --collection, one facet query of a Solr collection.
 With --status-out it also writes the status of every data resource the portal has records of,
 those without a dataset key or a finished export too, for the toolkit to show. With --collection
 (a collection or alias of Solr) that status says, per resource, whether what the collection has
-of it is the latest export or an older one.
+of it is the latest export or an older one; a collection that does not exist has nothing of any
+(`collectionExists` false).
 """
 
 from __future__ import annotations
@@ -117,6 +118,10 @@ def iso(value) -> str | None:
     return value or None
 
 
+class NoCollection(Exception):
+    """Solr has no collection or alias of that name."""
+
+
 def facet_query(attempts: bool) -> str:
     """Per data resource: the attempts and _SUCCESS times its documents say, and its last load."""
     per_resource = {"loadedAt": "max(lastLoadDate)"}
@@ -130,10 +135,13 @@ def loaded_per_resource(collection: str) -> tuple[dict[str, dict], str]:
     """What a collection has of each data resource, and how to compare it with the bucket:
     "attempt" when its documents say their attempt (gbif2biocache wrote them), "date" when they
     do not (la-pipelines did). A Solr without the attempt field refuses the first query; the
-    second asks only the date of the last load."""
+    second asks only the date of the last load. Raises NoCollection when Solr has no collection
+    or alias of that name: it answers 404."""
     try:
         body = json.loads(get(f"{collection}/select", 300, {"q": "*:*", "rows": 0, "wt": "json", "json.facet": facet_query(True)}))
     except urllib.error.HTTPError as error:
+        if error.code == 404:
+            raise NoCollection(collection) from error
         if error.code != 400:
             raise
         body = json.loads(get(f"{collection}/select", 300, {"q": "*:*", "rows": 0, "wt": "json", "json.facet": facet_query(False)}))
@@ -176,9 +184,11 @@ def status_of(row: dict, loaded: dict | None, compared_by: str | None) -> tuple[
 def status_document(
     counts: dict[str, int], names: dict[str, str], keys: dict[str, str], exports: dict[str, dict],
     loaded: dict[str, dict], compared_by: str | None, collection: str | None, synced_at: str,
+    collection_exists: bool | None = None,
 ) -> dict:  # fmt: skip
     """The status of every data resource the portal has records of (`counts`): `keys` maps a uid
-    to its dataset key, `exports` to its latest finished export (attempt, successAt, bytes)."""
+    to its dataset key, `exports` to its latest finished export (attempt, successAt, bytes).
+    `collectionExists` is null without a collection, else whether it exists (by default, yes)."""
     resources = []
     for uid in sorted(counts, key=lambda uid: (-counts[uid], uid)):
         export = exports.get(uid) or {}
@@ -196,7 +206,8 @@ def status_document(
         total[row["status"]] += 1
         records[row["status"]] += row["records"]
     return {
-        "syncedAt": synced_at, "collection": collection, "comparedBy": compared_by,
+        "syncedAt": synced_at, "collection": collection,
+        "collectionExists": None if collection is None else collection_exists is not False, "comparedBy": compared_by,
         "counts": {"all": len(resources), **total}, "records": {"all": sum(records.values()), **records},
         "resources": resources,
     }  # fmt: skip
@@ -238,14 +249,20 @@ def main(argv: list[str] | None = None) -> int:
         found = {uid: {"attempt": export[0], "bytes": export[1], "successAt": success_at(files, export[0])}
                  for (uid, _), files, export in zip(keyed, listings, exports) if export}  # fmt: skip
         collection = args.collection.rstrip("/") if args.collection else None
-        loaded, compared_by = loaded_per_resource(collection) if collection else ({}, None)
+        loaded, compared_by, exists = {}, None, None
+        if collection:
+            try:
+                (loaded, compared_by), exists = loaded_per_resource(collection), True
+            except NoCollection:
+                exists = False
+                print(f"the collection {collection} does not exist: nothing of any resource is loaded there")
         status = status_document(
             counts, {r["uid"]: r.get("name") for r in resources}, dict(keyed), found, loaded, compared_by, collection,
-            datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), exists,
         )  # fmt: skip
         with open(args.status_out, "w", encoding="utf-8") as out:
             json.dump(status, out, indent=1, ensure_ascii=False)
-        print(f"status: {status['counts']}" + (f", compared with {collection} by {compared_by}" if collection else ""))
+        print(f"status: {status['counts']}" + (f", compared with {collection} by {compared_by}" if compared_by else ""))
     return 0
 
 
