@@ -711,7 +711,7 @@ def test_without_ids_source_nor_live_the_ids_are_derived_from_the_gbifid(script,
     tasks = convert_all.prepare({"dr": "dr1", "key": "k", "attempt": 2, "records": 10})
     assert tasks == [("dr1", str(export), "")]
     noted = json.loads((tmp_path / "prep" / "dr1.json").read_text())
-    assert noted["ids"] == 0 and noted["idsFrom"] == "" and not list((tmp_path / "ids").iterdir())
+    assert noted["ids"] == 0 and noted["idsFrom"] == "" and noted["idsAt"] == "" and not list((tmp_path / "ids").iterdir())
 
     started = fake_conversion(convert_all, monkeypatch, 0, "TIME 3.0 s 2048 KB\n7 documents\n")
     (tmp_path / "docs" / ".tmp-dr1.jsonl.gz").write_text("")
@@ -779,9 +779,30 @@ def test_without_ids_source_the_ids_are_those_of_the_collection_the_portal_reads
     # a second run of the same settings goes on: nothing done again
     assert not convert_all.forget_outdated({"dr": "dr1", "attempt": 2})
     assert convert_all.prepare({"dr": "dr1", "key": "k", "attempt": 2, "records": 10}) == [tuple(t) for t in noted["tasks"]]
+    assert noted["idsAt"] == "http://solr-1:8983/solr/biocache"
+    # the same collection with a trailing slash is the same
+    monkeypatch.setenv("LIVE", "http://solr-1:8983/solr/biocache/")
+    assert not convert_all.forget_outdated({"dr": "dr1", "attempt": 2})
+    # a note written before the place was noted is not compared by it
+    note = tmp_path / "prep" / "dr1.json"
+    saved = note.read_text()
+    note.write_text(json.dumps({k: v for k, v in noted.items() if k != "idsAt"}))
+    monkeypatch.setenv("LIVE", "http://solr-2:8983/solr/biocache-b")
+    assert not convert_all.forget_outdated({"dr": "dr1", "attempt": 2})
+    # another collection: its ids may be others, so done again
+    note.write_text(saved)
+    assert convert_all.forget_outdated({"dr": "dr1", "attempt": 2}) and not note.exists()
     # with la-pipelines' identifier files instead: done again
+    note.write_text(saved)
     monkeypatch.setenv("IDS_SOURCE", "hdfs://n/{dr}")
     assert convert_all.forget_outdated({"dr": "dr1", "attempt": 2})
+    # and from the identifier files of another HDFS: done again too
+    done_before(tmp_path, "dr3", 2, parts=1)
+    note = tmp_path / "prep" / "dr3.json"
+    note.write_text(json.dumps({**json.loads(note.read_text()), "idsFrom": "hdfs", "idsAt": "hdfs://n/{dr}"}))
+    assert not convert_all.forget_outdated({"dr": "dr3", "attempt": 2})
+    monkeypatch.setenv("IDS_SOURCE", "hdfs://m/{dr}")
+    assert convert_all.forget_outdated({"dr": "dr3", "attempt": 2}) and not note.exists()
 
 
 def test_a_short_read_of_the_portal_collection_fails_the_resource(script, monkeypatch, tmp_path):

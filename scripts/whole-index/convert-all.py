@@ -112,6 +112,12 @@ def ids_from() -> str:
     return "solr" if os.environ.get("LIVE", "").strip() else ""
 
 
+def ids_at() -> str:
+    """Which identifier files or which collection the ids are kept from: IDS_SOURCE, or the
+    url of LIVE without a trailing slash; empty when they are kept from none."""
+    return {"hdfs": ids_source(), "solr": os.environ.get("LIVE", "").strip().rstrip("/")}.get(ids_from(), "")
+
+
 def noted_ids_from(noted: dict) -> str:
     """Where what a prep note says was done kept its ids from. A note of before this was noted
     kept la-pipelines' ids when its tasks name an ids file."""
@@ -232,6 +238,12 @@ def forget_outdated(row: dict) -> bool:
         return False
     except ValueError:  # a note half written: done again
         attempt, success, noted = None, None, {}
+    if attempt == int(row["attempt"]) and noted_ids_from(noted) == ids_from() and noted.get("idsAt", ids_at()) != ids_at():
+        # a note of before this was noted says nothing of where: its place is not compared
+        print(time.strftime("%T"), row["dr"], f"was done with the ids of {noted['idsAt']}, this run takes them from "
+              f"{ids_at()}: done again", flush=True)  # fmt: skip
+        forget(row["dr"])
+        return True
     if attempt == int(row["attempt"]) and noted_ids_from(noted) != ids_from():
         said = {"hdfs": "la-pipelines' identifier files", "solr": "the collection the portal reads"}.get
         print(time.strftime("%T"), row["dr"], f"was done with the ids of {said(noted_ids_from(noted), 'nowhere')}, this run takes them "
@@ -307,7 +319,7 @@ def prepare(row: dict) -> list[tuple[str, str, str]]:
     if len(parts) > 1 and stray.exists():
         stray.unlink()
     note.write_text(json.dumps({
-        "dr": dr, "attempt": int(row["attempt"]), "successAt": row.get("successAt"), "idsFrom": ids_from(), "records_live": row["records"], "bytes": size, "files": len(files), "parts": len(parts), "ids": kept, **counts,
+        "dr": dr, "attempt": int(row["attempt"]), "successAt": row.get("successAt"), "idsFrom": ids_from(), "idsAt": ids_at(), "records_live": row["records"], "bytes": size, "files": len(files), "parts": len(parts), "ids": kept, **counts,
         "download_s": round(t1 - t0, 1), "ids_s": round(time.time() - t1, 1), "tasks": tasks,
     }))  # fmt: skip
     return tasks
