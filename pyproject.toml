@@ -1,6 +1,6 @@
 [project]
 name = "gbif2biocache"
-version = "0.2.0"
+version = "0.2.1"
 description = "Convert GBIF interpreted Parquet exports into documents for a Living Atlas biocache Solr index, without running la-pipelines"
 readme = "README.md"
 requires-python = ">=3.11"
