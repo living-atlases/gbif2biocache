@@ -185,7 +185,7 @@ def status_of(row: dict, loaded: dict | None, compared_by: str | None) -> tuple[
 def status_document(
     counts: dict[str, int], names: dict[str, str], keys: dict[str, str], exports: dict[str, dict],
     loaded: dict[str, dict], compared_by: str | None, collection: str | None, synced_at: str,
-    collection_exists: bool | None = None,
+    collection_exists: bool | None = None, bucket: str | None = None,
 ) -> dict:  # fmt: skip
     """The status of every data resource the portal has records of (`counts`): `keys` maps a uid
     to its dataset key, `exports` to its latest finished export (attempt, successAt, bytes).
@@ -207,7 +207,7 @@ def status_document(
         total[row["status"]] += 1
         records[row["status"]] += row["records"]
     return {
-        "syncedAt": synced_at, "collection": collection,
+        "syncedAt": synced_at, "bucket": bucket, "collection": collection,
         "collectionExists": None if collection is None else collection_exists is not False, "comparedBy": compared_by,
         "counts": {"all": len(resources), **total}, "records": {"all": sum(records.values()), **records},
         "resources": resources,
@@ -259,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"the collection {collection} does not exist: nothing of any resource is loaded there")
         status = status_document(
             counts, {r["uid"]: r.get("name") for r in resources}, dict(keyed), found, loaded, compared_by, collection,
-            datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), exists,
+            datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), exists, bucket=args.bucket,
         )  # fmt: skip
         with open(args.status_out, "w", encoding="utf-8") as out:
             json.dump(status, out, indent=1, ensure_ascii=False)

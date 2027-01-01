@@ -419,9 +419,11 @@ def test_the_status_document_counts_resources_and_records(script):
     in_solr = {"dr1": loaded([2], ["2026-12-04T09:41:12.000Z"], "2026-12-28T05:41:13Z"), "dr5": loaded([8], ["2026-12-01T00:00:00.000Z"], "2026-12-28T05:41:13Z")}
     status = resources.status_document(
         counts, {"dr1": "One", "dr5": "Five"}, {"dr1": KEY_1, "dr2": KEY_2, "dr5": KEY_5}, exports, in_solr, "attempt",
-        "http://solr-1:8983/solr/g2b-test-x", "2026-12-31T12:00:00Z",
+        "http://solr-1:8983/solr/g2b-test-x", "2026-12-31T12:00:00Z", bucket="https://bucket.example/",
     )  # fmt: skip
     assert status["syncedAt"] == "2026-12-31T12:00:00Z" and status["collection"] == "http://solr-1:8983/solr/g2b-test-x"
+    # the toolkit refuses a load from another bucket than the one the sync listed
+    assert status["bucket"] == "https://bucket.example/"
     assert status["comparedBy"] == "attempt"
     assert status["counts"] == {"all": 5, "loaded": 1, "outdated": 1, "available": 0, "missing": 1, "noKey": 2}
     assert status["records"] == {"all": 180, "loaded": 100, "outdated": 20, "available": 0, "missing": 50, "noKey": 10}
@@ -435,7 +437,7 @@ def test_the_status_document_counts_resources_and_records(script):
         "loadedAttempt": None, "loadedSuccessAt": None, "loadedAt": None, "status": "missing", "reasons": []}  # fmt: skip
     # without a collection nothing is loaded and every resource with an export is available
     alone = resources.status_document(counts, {}, {"dr1": KEY_1, "dr5": KEY_5}, exports, {}, None, None, "2026-12-31T12:00:00Z")
-    assert alone["comparedBy"] is None and alone["collection"] is None
+    assert alone["comparedBy"] is None and alone["collection"] is None and alone["bucket"] is None
     assert alone["counts"] == {"all": 5, "loaded": 0, "outdated": 0, "available": 2, "missing": 0, "noKey": 3}
     assert all(row["loadedAt"] is None and row["loadedAttempt"] is None for row in alone["resources"])
 
@@ -499,7 +501,7 @@ def test_the_list_for_convert_all_does_not_change(script, monkeypatch, tmp_path)
     assert (tmp_path / "b.json").read_text() == OUT
     status = json.loads((tmp_path / "s.json").read_text())
     assert status["collection"] == "http://solr-1:8983/solr/g2b-test-x" and status["comparedBy"] == "date"  # an empty collection
-    assert status["collectionExists"] is True
+    assert status["collectionExists"] is True and status["bucket"] == "https://bucket/"
     assert [(row["dr"], row["name"], row["status"]) for row in status["resources"]] == [
         ("dr1", "Resource 1", "available"), ("dr2", "Resource 2", "missing"), ("dr3", "Resource 3", "noKey"), ("dr4", None, "noKey")]  # fmt: skip
     assert status["resources"][0]["successAt"] == "2026-12-04T09:41:12.000Z" and status["resources"][1]["key"] == KEY_2
